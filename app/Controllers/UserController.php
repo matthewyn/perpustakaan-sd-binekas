@@ -115,6 +115,55 @@ class UserController extends Controller
         return $result[0]["id"] + 1;
     }
 
+    /**
+     * Count every borrowing transaction per user.
+     *
+     * users.num_borrows tracks active loans, so it cannot be used for the
+     * "Total Peminjaman" column. Fetch in pages to avoid Supabase's default
+     * maximum of 1,000 rows per response.
+     */
+    private function getTotalBorrowCounts()
+    {
+        $counts = [];
+        $limit = 1000;
+        $offset = 0;
+
+        do {
+            $transactions = $this->supabaseRequest(
+                "GET",
+                "transactions",
+                null,
+                [
+                    "type" => "eq.borrow",
+                    "select" => "user_id",
+                    "order" => "id.asc",
+                    "limit" => $limit,
+                    "offset" => $offset,
+                ]
+            );
+
+            if (isset($transactions["error"]) || !is_array($transactions)) {
+                return isset($transactions["error"])
+                    ? $transactions
+                    : ["error" => "Invalid transactions response"];
+            }
+
+            foreach ($transactions as $transaction) {
+                $userId = (string) ($transaction["user_id"] ?? "");
+                if ($userId === "") {
+                    continue;
+                }
+
+                $counts[$userId] = ($counts[$userId] ?? 0) + 1;
+            }
+
+            $rowCount = count($transactions);
+            $offset += $limit;
+        } while ($rowCount === $limit);
+
+        return $counts;
+    }
+
     public function index()
     {
         $classes = $this->supabaseRequest(
@@ -152,6 +201,19 @@ class UserController extends Controller
         $data = $this->supabaseRequest('GET', $endpoint);
         if (is_array($data) && !isset($data["error"])) {
             $data = array_map(fn($user) => $this->normalizeUserRow($user), $data);
+
+            if ($role === "murid") {
+                $borrowCounts = $this->getTotalBorrowCounts();
+                if (isset($borrowCounts["error"])) {
+                    $data = $borrowCounts;
+                } else {
+                    $data = array_map(function ($user) use ($borrowCounts) {
+                        $user["num_borrows"] =
+                            $borrowCounts[(string) $user["id"]] ?? 0;
+                        return $user;
+                    }, $data);
+                }
+            }
         }
 
         return $this->response->setJSON([
