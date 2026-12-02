@@ -74,6 +74,9 @@ class UserController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -280,7 +283,6 @@ class UserController extends Controller
             "Add User - Supabase Response: " . json_encode($result)
         );
 
-        $this->cache->delete('class_data_' . $classId);
         $this->invalidateUserCache([
             'class_id' => 'eq.' . $classId,
             'role'     => 'eq.murid',
@@ -350,7 +352,6 @@ class UserController extends Controller
             "class_id" => (int) $classId,
         ]);
 
-        $this->cache->delete('class_data_' . $classId);
         $this->invalidateUserCache([
             'class_id' => 'eq.' . $classId,
             'role'     => 'eq.murid',
@@ -388,9 +389,6 @@ class UserController extends Controller
             ]);
         }
 
-        if (!empty($result["archived_class_id"])) {
-            $this->cache->delete("class_data_" . $result["archived_class_id"]);
-        }
         $this->invalidateUserCache([]);
 
         return $this->response->setJSON([

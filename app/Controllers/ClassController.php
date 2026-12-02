@@ -65,6 +65,9 @@ class ClassController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -157,7 +160,7 @@ class ClassController extends Controller
         ];
 
         $result = $this->supabaseRequest("POST", $this->classTable, $data);
-        $this->cache->delete("classes_list");
+
         log_message("info", "Add Class Response: " . json_encode($result));
 
 
@@ -266,8 +269,7 @@ class ClassController extends Controller
             }
         }
 
-        $this->cache->delete("class_data_" . $id);
-        $this->cache->delete("classes_list");
+
         $this->invalidateUserCache([
             "class_id" => "eq." . $id,
             "role" => "eq.murid",
@@ -327,8 +329,7 @@ class ClassController extends Controller
             ]);
         }
 
-        $this->cache->delete("class_data_" . $id);
-        $this->cache->delete("classes_list");
+
         $this->invalidateUserCache([
             "class_id" => "eq." . $id,
             "role" => "eq.murid",
@@ -362,7 +363,6 @@ class ClassController extends Controller
             ]);
         }
 
-        $this->cache->delete("classes_list");
         $this->invalidateUserCache([]);
 
         return $this->response->setJSON([
@@ -464,8 +464,7 @@ class ClassController extends Controller
             $deletedCount++;
         }
 
-        $this->cache->delete("class_data_" . $classId);
-        $this->cache->delete("classes_list");
+
         $this->invalidateUserCache([]);
 
         return $this->response->setJSON([

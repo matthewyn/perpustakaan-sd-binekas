@@ -118,10 +118,6 @@ $routes->post(
     "peminjaman-kelas/return-multiple",
     "ClassTransactionController::returnMultiple"
 );
-$routes->post(
-    "peminjaman-kelas/apply-late-penalties",
-    "ClassTransactionController::applyLatePenalties"
-);
 
 $routes->get("management-website", "WebsiteManagementController::index");
 $routes->post(

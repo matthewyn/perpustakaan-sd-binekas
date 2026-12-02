@@ -338,9 +338,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const modal = document.getElementById('exampleModal');
   const modalTitle = modal.querySelector('.modal-title');
   const tambahSection = document.getElementById('tambahSection');
-  const bookTitles = <?= json_encode($bookTitles ?? []) ?>;
-  const books = <?= json_encode($allBooks ?? []) ?>;
-  window.books = books;
 
   let cameraStream = null;
   let capturedImageData = null;
@@ -764,7 +761,6 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       if (!response.ok) {
-        const errorText = await response.text();
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 

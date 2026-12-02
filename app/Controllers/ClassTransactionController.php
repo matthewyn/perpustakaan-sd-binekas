@@ -5,7 +5,6 @@ namespace App\Controllers;
 use CodeIgniter\Controller;
 use App\Traits\TransactionTrait;
 use App\Traits\BookTrait;
-use App\Traits\UserTrait;
 
 ini_set("max_execution_time", 1000);
 ini_set("memory_limit", "512M");
@@ -14,7 +13,6 @@ class ClassTransactionController extends Controller
 {
     use TransactionTrait;
     use BookTrait;
-    use UserTrait;
 
     private $supabaseUrl;
     private $supabaseKey;
@@ -66,177 +64,64 @@ class ClassTransactionController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
+        $error = curl_error($ch);
         curl_close($ch);
+        if ($error) return ["error" => $error];
 
         if ($httpCode >= 400) {
             return ["error" => "HTTP Error " . $httpCode];
         }
 
-        return json_decode($response, true);
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
+    }
+
+    private function loanData(): \App\Libraries\ClassLoanData
+    {
+        return new \App\Libraries\ClassLoanData($this->cache, fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
     }
 
     public function index()
     {
-        $cacheKey = "classes_list";
-        $classes = $this->cache->get($cacheKey);
-
-        if ($classes === null) {
-            $classes = $this->supabaseRequest("GET", "classes", null, [
-                "select" => "*",
-                "order" => "nama_kelas.asc",
-            ]);
-
-            if (isset($classes["error"])) {
-                $classes = [];
-            }
-
-            $this->cache->save($cacheKey, $classes, 24*60*60);
+        try {
+            $classes = $this->loanData()->classes();
+        } catch (\RuntimeException $e) {
+            log_message('error', $e->getMessage());
+            $classes = [];
         }
-
-        $data = [
-            "classes" => $classes,
-            "borrowings" => [],
-            "returns" => [],
-        ];
-
-        return view("peminjaman_kelas", $data);
+        return view('peminjaman_kelas', ['classes' => $classes]);
     }
 
     public function getClassData()
     {
-        $classId = $this->request->getGet("class_id");
-
-        if (empty($classId)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Class ID tidak ditemukan",
-            ]);
+        $id = filter_var($this->request->getGet('class_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!$id) return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => 'Class ID tidak valid']);
+        try {
+            return $this->response->setJSON($this->loanData()->classData($id));
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => $e->getMessage()]);
         }
-
-        // Try cache first
-        $cacheKey = "class_data_" . $classId;
-        $cachedData = $this->cache->get($cacheKey);
-
-        if ($cachedData !== null) {
-            return $this->response->setJSON($cachedData);
-        }
-
-        // Get class data
-        $class = $this->supabaseRequest("GET", "classes", null, [
-            "id" => "eq." . $classId,
-            "limit" => 1,
-        ]);
-
-        if (isset($class["error"]) || empty($class)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Kelas tidak ditemukan",
-            ]);
-        }
-
-        $classData = $class[0];
-
-        $students = $this->fetchAllUsers([
-            "class_id" => "eq." . $classId,
-            "role" => "eq.murid",
-            "select" => "id,nama",
-        ]);
-
-        if (isset($students["error"])) {
-            $students = [];
-        }
-
-        $responseData = [
-            "success" => true,
-            "class" => $classData,
-            "students" => $students,
-        ];
-
-        // Cache the result
-        $this->cache->save($cacheKey, $responseData, 24 * 60 * 60); // 24 hours
-
-        return $this->response->setJSON($responseData);
     }
 
     public function getClassTransactions()
     {
         $body = $this->request->getJSON(true);
-        $classId = $body["class_id"] ?? null;
-        $type = $body["type"] ?? null;
-        $students = $body["students"] ?? null;
-
-        if (!$classId) {
-            return $this->response->setJSON([
-                "success" => false,
-                "transactions" => [],
-            ]);
+        $id = filter_var($body['class_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $type = $body['type'] ?? null;
+        if (!$id || !in_array($type, [null, 'borrow', 'return'], true)) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'transactions' => [], 'message' => 'Filter transaksi tidak valid']);
         }
-
-        // Fall back to fetching students if not provided (e.g. direct API calls)
-        if (empty($students)) {
-            $students = $this->fetchAllUsers([
-                "class_id" => "eq." . $classId,
-                "role" => "eq.murid",
-                "select" => "id,nama",
-            ]);
+        try {
+            // Membership is read on the server, never trusted from the browser.
+            $transactions = $this->loanData()->history($id);
+            if ($type !== null) $transactions = array_values(array_filter($transactions, static fn($row) => $row['type'] === $type));
+            return $this->response->setJSON(['success' => true, 'transactions' => $transactions]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'transactions' => [], 'message' => $e->getMessage()]);
         }
-
-        $studentIds = array_column($students, "id");
-        $studentMap = array_column($students, "nama", "id");
-
-        if (empty($studentIds)) {
-            return $this->response->setJSON([
-                "success" => true,
-                "transactions" => [],
-            ]);
-        }
-
-        $queryParams = [
-            "user_id" => "in.(" . implode(",", $studentIds) . ")",
-            "select" => "id,user_id,book_id,tanggal,status",
-            "order" => "created_at.desc",
-        ];
-
-        if ($type) {
-            $queryParams["type"] = "eq." . $type;
-        }
-
-        $transactions = $this->fetchAllTransactions($queryParams);
-        $allBooks = $this->fetchAllBooks([
-            "select" => "id,title",
-            "is_test_data" => null,
-        ]);
-        $bookMap = array_column($allBooks, "title", "id");
-
-        foreach ($transactions as &$transaction) {
-            $transaction["user_name"] =
-                $studentMap[$transaction["user_id"]] ?? "-";
-
-            $bookTitle = isset($bookMap[$transaction["book_id"]])
-                ? $bookMap[$transaction["book_id"]]
-                : "";
-
-            if ($bookTitle === "" && !empty($transaction["book_id"])) {
-                $fallbackBook = $this->supabaseRequest("GET", "books_view", null, [
-                    "id" => "eq." . $transaction["book_id"],
-                    "select" => "title",
-                    "limit" => 1,
-                ]);
-
-                if (is_array($fallbackBook) && !empty($fallbackBook[0]["title"])) {
-                    $bookTitle = $fallbackBook[0]["title"];
-                }
-            }
-
-            $transaction["book_title"] = $bookTitle !== "" ? $bookTitle : "-";
-            $transaction["borrowed_from"] =
-                $transaction["transaction_location"] ?? "perpustakaan";
-        }
-
-        return $this->response->setJSON([
-            "success" => true,
-            "transactions" => $transactions,
-        ]);
     }
 
     public function addBorrowing()
@@ -247,7 +132,9 @@ class ClassTransactionController extends Controller
             $bookId = $this->request->getPost("book_id");
             $tanggal = $this->request->getPost("tanggal") ?: date("Y-m-d");
 
-            if (empty($classId) || empty($userId) || empty($bookId)) {
+            if (!filter_var($classId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ||
+                !filter_var($userId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ||
+                !filter_var($bookId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
                 return $this->response->setJSON([
                     "success" => false,
                     "message" => "Class, User, dan Buku wajib dipilih",
@@ -267,7 +154,6 @@ class ClassTransactionController extends Controller
                 ]);
             }
 
-            $className = $class[0]["nama_kelas"];
 
             // Get book data
             $book = $this->supabaseRequest("GET", "books", null, [
@@ -295,9 +181,12 @@ class ClassTransactionController extends Controller
             }
 
             // Get user data
-            $user = $this->supabaseRequest("GET", "users", null, [
+            $user = $this->supabaseRequest("GET", "users_view", null, [
                 "id" => "eq." . $userId,
-                'select' => 'id,max_borrow,num_borrows',
+                'select' => 'id,max_borrow',
+                'is_active' => 'eq.true',
+                'class_id' => 'eq.' . $classId,
+                'role' => 'eq.murid',
                 "limit" => 1,
             ]);
 
@@ -310,7 +199,7 @@ class ClassTransactionController extends Controller
 
             $userData = $user[0];
             $maxBorrow = (int) ($userData["max_borrow"] ?? $userData["maxBorrow"] ?? 0);
-            $userActiveBorrows = $this->fetchAllTransactions([
+            $userActiveBorrows = $this->loanData()->rows("transactions", [
                 "user_id" => "eq." . $userId,
                 "type" => "eq.borrow",
                 "select" => "id",
@@ -357,7 +246,7 @@ class ClassTransactionController extends Controller
             }
 
             // Clear cache
-            $this->cache->delete("class_data_" . $classId);
+
             $this->cache->delete("book_borrowers_" . $bookId);
             $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
@@ -376,6 +265,7 @@ class ClassTransactionController extends Controller
 
     public function returnMultiple()
     {
+        $writesAttempted = false;
         try {
             $classId = $this->request->getPost("class_id");
 
@@ -388,13 +278,18 @@ class ClassTransactionController extends Controller
             $loanStatusMap = [];
             if (is_array($selectedLoans)) {
                 foreach ($selectedLoans as $loan) {
-                    $loanIds[] = $loan["loanId"];
-                    $loanStatusMap[$loan["loanId"]] = $loan["status"] ?? "baik";
+                    if (!is_array($loan) || !filter_var($loan['loanId'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) continue;
+                    $loanIds[] = $loan['loanId'];
+                    $condition = $loan['status'] ?? 'baik';
+                    if (!in_array($condition, ['baik', 'rusak', 'hilang'], true)) {
+                        return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => 'Kondisi buku tidak valid']);
+                    }
+                    $loanStatusMap[$loan['loanId']] = $condition;
                 }
-                $loanIds = array_filter($loanIds);
+                $loanIds = array_values(array_unique(array_filter($loanIds, static fn($id) => filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false)));
             }
 
-            if (empty($classId) || empty($loanIds)) {
+            if (!filter_var($classId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) || empty($loanIds)) {
                 return $this->response->setJSON([
                     "success" => false,
                     "message" => "Class dan Loan IDs wajib diisi",
@@ -413,39 +308,40 @@ class ClassTransactionController extends Controller
                 ]);
             }
 
-            $className = $class[0]["nama_kelas"];
 
             $processedCount = 0;
             $errors = [];
             $now = date("Y-m-d H:i:s");
 
+            $loanMap = [];
+            foreach (array_chunk($loanIds, 100) as $ids) {
+                $rows = $this->loanData()->rows('transactions', [
+                    'id' => 'in.(' . implode(',', $ids) . ')', 'type' => 'eq.borrow',
+                    'status' => 'eq.active', 'order' => 'id.asc',
+                ]);
+                foreach ($rows as $row) $loanMap[$row['id']] = $row;
+            }
+            $memberIds = [];
+            foreach (array_chunk(array_values(array_unique(array_column($loanMap, 'user_id'))), 100) as $ids) {
+                foreach ($this->loanData()->rows('users_view', [
+                    'id' => 'in.(' . implode(',', $ids) . ')', 'class_id' => 'eq.' . $classId,
+                    'role' => 'eq.murid', 'select' => 'id', 'order' => 'id.asc',
+                ]) as $member) $memberIds[$member['id']] = true;
+            }
+            $affectedUsers = [];
             foreach ($loanIds as $loanId) {
-                $borrowTransaction = $this->supabaseRequest(
-                    "GET",
-                    "transactions",
-                    null,
-                    [
-                        "id" => "eq." . $loanId,
-                        "type" => "eq.borrow",
-                        "status" => "eq.active",
-                        "limit" => 1,
-                    ]
-                );
-
-                if (
-                    isset($borrowTransaction["error"]) ||
-                    empty($borrowTransaction)
-                ) {
+                if (!isset($loanMap[$loanId])) {
                     $errors[] = "Loan ID $loanId tidak ditemukan atau sudah diselesaikan";
                     continue;
                 }
-
-                $borrow = $borrowTransaction[0];
+                $borrow = $loanMap[$loanId];
+                if (!isset($memberIds[$borrow['user_id']])) {
+                    $errors[] = "Loan ID $loanId bukan milik siswa kelas yang dipilih";
+                    continue;
+                }
                 $userId = $borrow["user_id"];
                 $bookId = $borrow["book_id"];
-                $borrowDate = $borrow["tanggal"];
                 $dueDate = $borrow["due_date"];
-                $originalLocation = $borrow["transaction_location"] ?? "perpustakaan";
                 $bookCondition = $loanStatusMap[$loanId] ?? "baik";
 
                 // Create return transaction
@@ -464,6 +360,7 @@ class ClassTransactionController extends Controller
                     "due_date" => $dueDate,
                 ];
 
+                $writesAttempted = true;
                 $result = $this->supabaseRequest(
                     "POST",
                     "transactions",
@@ -475,8 +372,9 @@ class ClassTransactionController extends Controller
                     continue;
                 }
 
+                $this->cache->delete("book_borrowers_" . $bookId);
                 // Update borrow status
-                $this->supabaseRequest(
+                $updated = $this->supabaseRequest(
                     "PATCH",
                     "transactions?id=eq." . $loanId,
                     [
@@ -486,19 +384,33 @@ class ClassTransactionController extends Controller
                     ]
                 );
 
-                $newTrustScore = $this->calculateTrustScore($userId);
-                $this->supabaseRequest("PATCH", "users?id=eq." . $userId, [
-                    "trust_score" => $newTrustScore,
-                ]);
+                if (isset($updated['error'])) {
+                    $errors[] = "Pengembalian tersimpan tetapi status Loan ID $loanId gagal diperbarui. Hubungi administrator sebelum mencoba lagi.";
+                    continue;
+                }
+                $affectedUsers[$userId] = true;
 
                 $this->cache->delete("book_borrowers_" . $bookId);
 
                 $processedCount++;
             }
 
+            foreach (array_keys($affectedUsers) as $userId) {
+                try {
+                $completed = $this->loanData()->rows('transactions', [
+                    'user_id' => 'eq.' . $userId, 'type' => 'eq.return', 'status' => 'eq.completed',
+                    'is_finished_semester' => 'is.false', 'select' => 'completed_at,due_date,book_condition', 'order' => 'id.asc',
+                ]);
+                $newTrustScore = $this->calculateTrustScore($userId, $completed);
+                $scoreResult = $this->supabaseRequest('PATCH', 'users?id=eq.' . $userId, ['trust_score' => $newTrustScore]);
+                if (isset($scoreResult['error'])) $errors[] = "Trust score User ID $userId gagal diperbarui";
+                } catch (\RuntimeException $e) {
+                    $errors[] = "Trust score User ID $userId gagal diperbarui";
+                }
+            }
+
             // Clear cache
-            $this->cache->delete("class_data_" . $classId);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
+
 
             $message =
                 "Pengembalian berhasil dicatat untuk " .
@@ -509,7 +421,7 @@ class ClassTransactionController extends Controller
             }
 
             return $this->response->setJSON([
-                "success" => true,
+                "success" => $processedCount > 0,
                 "message" => $message,
                 "processed" => $processedCount,
                 "errors" => $errors,
@@ -523,6 +435,8 @@ class ClassTransactionController extends Controller
                 "success" => false,
                 "message" => "Terjadi kesalahan: " . $e->getMessage(),
             ]);
+        } finally {
+            if ($writesAttempted) $this->invalidateBooksCache();
         }
     }
 }

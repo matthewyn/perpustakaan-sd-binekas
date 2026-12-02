@@ -107,10 +107,10 @@ trait TransactionTrait
         return $allTransactions;
     }
 
-    private function calculateTrustScore($userId)
+    private function calculateTrustScore($userId, ?array $completedTransactions = null)
     {
         $maxCompletedTransactions = 60;
-        $completedTransactions = $this->fetchAllTransactions([
+        $completedTransactions ??= $this->fetchAllTransactions([
             "user_id" => "eq." . $userId,
             "type" => "eq.return",
             "status" => "eq.completed",
@@ -131,6 +131,7 @@ trait TransactionTrait
         });
 
         $totalCompleted = count($completedTransactions);
+        if ($totalCompleted === 0) return 0.0;
         $totalLate = count($lateTransactions);
         $totalOnTime = count($onTimeTransactions);
         $totalDamaged = count($damagedBookTransactions);
