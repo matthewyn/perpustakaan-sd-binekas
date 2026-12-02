@@ -430,6 +430,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const cloudinaryResult = document.getElementById('cloudinaryResult');
   const cloudinaryUrl = document.getElementById('cloudinaryUrl');
   let pendingBookData = null;
+  let savingBook = false;
+  let uploadedImage = null;
+  let nextCodeRequest = null;
   let saveCompleted = false;
   let awaitingRfid = false;
 
@@ -464,6 +467,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   confirmRfidBtn.addEventListener('click', async function() {
+    if (savingBook) return;
     if (!pendingBookData) {
       alert('❌ Data buku tidak ditemukan');
       return;
@@ -476,6 +480,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    savingBook = true;
     rfidInput.disabled = true;
     confirmRfidBtn.disabled = true;
     document.getElementById('rfidCancelBtn').disabled = true;
@@ -486,7 +491,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       updateStep('step1', 'active');
-      await new Promise(resolve => setTimeout(resolve, 500));
       pendingBookData.rfid_uid = rfidValue;
       updateStep('step1', 'completed');
 
@@ -496,12 +500,14 @@ document.addEventListener("DOMContentLoaded", () => {
         
         try {
           const imageToUpload = capturedImageData || pendingBookData.gambar;
-          cloudinaryImageUrl = await uploadToCloudinary(imageToUpload);
+          if (!uploadedImage || uploadedImage.source !== imageToUpload) {
+            uploadedImage = { source: imageToUpload, url: await uploadToCloudinary(imageToUpload) };
+          }
+          cloudinaryImageUrl = uploadedImage.url;
           
           cloudinaryUrl.textContent = cloudinaryImageUrl;
           cloudinaryResult.style.display = 'block';
           
-          pendingBookData.gambar = cloudinaryImageUrl;
           
           updateStep('step2', 'completed');
         } catch (error) {
@@ -532,19 +538,14 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(pendingBookData)
+        body: JSON.stringify({ ...pendingBookData, gambar: cloudinaryImageUrl || pendingBookData.gambar })
       });
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        
-        if (response.status === 409) {
-          throw new Error('Conflict: RFID atau data buku sudah ada di database');
-        }
-        throw new Error(`Server error: ${response.status} - ${errorText}`);
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || !data.success) {
+        updateStep('step3', 'failed');
+        throw new Error(data?.message || `Server error: ${response.status}. Silakan coba lagi.`);
       }
-
-      const data = await response.json();
 
       if (data.success) {
         updateStep('step3', 'completed');
@@ -558,6 +559,7 @@ document.addEventListener("DOMContentLoaded", () => {
         
         let successMsg = '✅ Buku berhasil ditambahkan!\n\n';
         successMsg += `RFID: ${rfidValue}\n`;
+        successMsg += `Kode sekolah: ${data.data?.[0]?.code || pendingBookData.kode_sekolah}\n`;
         if (cloudinaryImageUrl) {
           successMsg += `Gambar: ${cloudinaryImageUrl}`;
         }
@@ -573,6 +575,7 @@ document.addEventListener("DOMContentLoaded", () => {
       console.error('❌ Process error:', error);
       alert('Gagal menambahkan buku: ' + error.message);
     } finally {
+      savingBook = false;
       rfidInput.disabled = false;
       confirmRfidBtn.disabled = rfidInput.value.trim().length === 0;
       document.getElementById('rfidCancelBtn').disabled = false;
@@ -825,9 +828,10 @@ document.addEventListener("DOMContentLoaded", () => {
   window.analyzeImage = analyzeImage;
 
   function loadNextKodeSekolah() {
+    if (nextCodeRequest && nextCodeRequest.readyState !== 4) return;
     $('#kode_sekolah').val('Loading...');
     
-    $.ajax({
+    nextCodeRequest = $.ajax({
       url: "<?= base_url("books/next-kode") ?>",
       type: "GET",
       dataType: "json",
@@ -904,7 +908,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    if (!bookData.kode_sekolah || bookData.kode_sekolah === 'Error') {
+    if (!bookData.kode_sekolah || ['Error', 'Loading...'].includes(bookData.kode_sekolah)) {
       alert('⚠️ Kode Sekolah harus di-generate terlebih dahulu!');
       $('#generateKodeBtn').focus();
       return;
@@ -937,6 +941,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function clearForm() {
+    uploadedImage = null;
     const inputs = modal.querySelectorAll('input, select, textarea');
     inputs.forEach(input => {
       if (input.type === 'file') {
@@ -965,12 +970,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let currentPage = <?= $page ?>;
   let totalPages = <?= $totalPages ?>;
-  const ITEMS_PER_PAGE = 10;
 
   function renderBookPagination() {
     const paginationHtml = generateBookPaginationHTML(currentPage, totalPages);
     $('#bookPagination').html(paginationHtml);
-    attachBookPaginationListeners();
   }
 
   function generateBookPaginationHTML(currentPage, totalPages) {
@@ -1020,15 +1023,13 @@ document.addEventListener("DOMContentLoaded", () => {
     return html;
   }
 
-  function attachBookPaginationListeners() {
-    $('#bookPagination .book-pagination-link').on('click', function(e) {
+  $('#bookPagination').on('click', '.book-pagination-link', function(e) {
       e.preventDefault();
       const page = parseInt($(this).data('page'));
       currentPage = page;
       loadBooks(page);
       window.scrollTo(0, 0);
-    });
-  }
+  });
 
   const BASE_URL = "<?= base_url() ?>";
 
@@ -1088,21 +1089,25 @@ document.addEventListener("DOMContentLoaded", () => {
     }).join('');
   }
 
+  let activeBooksRequest = null;
+
   function loadBooks(page = 1) {
-    let formData = $('#selectpickerForm').serialize();
-    const searchValue = $('input[name="search"]').val();
+    clearTimeout(searchTimeout);
+    if (activeBooksRequest) activeBooksRequest.abort();
+    let formData = $('#genreSelectpicker').serialize();
+    const searchValue = $('#searchForm input[name="search"]').val();
     if (searchValue) {
       formData += '&search=' + encodeURIComponent(searchValue);
     }
     formData += '&page=' + page;
 
-    $.ajax({
+    activeBooksRequest = $.ajax({
       url: "<?= base_url("books/filter") ?>",
       type: "GET",
       data: formData,
       dataType: "json",
       success: function(response) {
-        $('#booksContainer .row').html(renderBooks(response.booksOnPage));
+        $('#booksContainer > .row').html(renderBooks(response.booksOnPage));
 
         totalPages = response.totalPages;
         currentPage = response.page;
@@ -1121,7 +1126,8 @@ document.addEventListener("DOMContentLoaded", () => {
         renderBookPagination();
       },
       error: function(xhr, status, error) {
-        $('#booksContainer .row').html('<div class="col"><div class="alert alert-danger">Error loading books. Please try again.</div></div>');
+        if (status === 'abort') return;
+        $('#booksContainer > .row').html('<div class="col"><div class="alert alert-danger">Error loading books. Please try again.</div></div>');
       }
     });
   }
@@ -1176,521 +1182,4 @@ document.addEventListener("DOMContentLoaded", () => {
 
 <script src="<?= base_url("js/supabase-config.js") ?>"></script>
 
-<script>
-// class FormSyncManager {
-//   constructor() {
-//     this.channel = null;
-//     this.sessionId = this.generateSessionId();
-//     this.isTyping = false;
-//     this.typingTimeout = null;
-//     this.isSyncing = false;
-//     this.lastBroadcastData = null;
-//   }
-
-//   generateSessionId() {
-//     return 'session_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
-//   }
-
-//   init() {
-//     if (!window.supabase_client) {
-//       setTimeout(() => this.init(), 100);
-//       return;
-//     }
-    
-//     this.channel = window.supabase_client.channel('form-sync', {
-//       config: {
-//         broadcast: { self: false }
-//       }
-//     });
-
-//     this.channel
-//       .on('broadcast', { event: 'form-update' }, (payload) => {
-//         this.handleFormUpdate(payload);
-//       })
-//       .on('broadcast', { event: 'ai-analysis-complete' }, (payload) => {
-//         this.handleAIAnalysisUpdate(payload);
-//       })
-//       .on('broadcast', { event: 'kode-generated' }, (payload) => {
-//         this.handleKodeUpdate(payload);
-//       })
-//       .subscribe((status) => {
-//         if (status === 'SUBSCRIBED') {
-//           this.showSyncStatus('ready');
-//           this.attachFormListeners();
-//           this.interceptAIAnalysis();
-//           this.interceptKodeGeneration();
-//         }
-//       });
-//   }
-
-//   attachFormListeners() {
-//     const formFields = {
-//       kode_sekolah: document.getElementById('kode_sekolah'),
-//       judul: document.getElementById('judul'),
-//       pengarang: document.getElementById('pengarang'),
-//       illustrator: document.getElementById('illustrator'),
-//       publisher: document.getElementById('publisher'),
-//       series: document.getElementById('series'),
-//       kategori: document.getElementById('kategori'),
-//       isbn: document.getElementById('isbn'),
-//       ddcNumber: document.getElementById('ddcNumber'),
-//       gambarLink: document.getElementById('gambarLink'),
-//       quantity: document.getElementById('quantity'),
-//       sinopsis: document.getElementById('sinopsis')
-//     };
-
-//     Object.keys(formFields).forEach(fieldName => {
-//       const field = formFields[fieldName];
-//       if (!field) return;
-
-//       field.addEventListener('input', (e) => {
-//         if (this.isSyncing) return;
-//         clearTimeout(this.typingTimeout);
-//         this.typingTimeout = setTimeout(() => {
-//           this.broadcastFormData();
-//         }, 300);
-//       });
-
-//       field.addEventListener('change', (e) => {
-//         if (this.isSyncing) return;
-//         this.broadcastFormData();
-//       });
-//     });
-//   }
-
-//   interceptAIAnalysis() {
-//     const originalAnalyzeImage = window.analyzeImage;
-    
-//     window.analyzeImage = async (imageData, type) => {
-//       try {
-//         const result = await originalAnalyzeImage.call(window, imageData, type);
-        
-//         if (result && !result.error) {
-//           this.broadcastAIAnalysis(result);
-//         }
-        
-//         return result;
-//       } catch (error) {
-//         console.error('❌ AI Analysis error:', error);
-//         throw error;
-//       }
-//     };
-    
-//     this.attachAnalyzeButtonListeners();
-//   }
-
-//   attachAnalyzeButtonListeners() {
-//     const analyzeBtn = document.getElementById('analyzeBtn');
-//     const analyzeUploadBtn = document.getElementById('analyzeUploadBtn');
-    
-//     if (analyzeBtn) {
-//       const originalClick = analyzeBtn.onclick;
-//       analyzeBtn.onclick = async (e) => {
-//         if (originalClick) await originalClick.call(analyzeBtn, e);
-        
-//         setTimeout(() => {
-//           this.broadcastFormData('ai-analysis');
-//         }, 1000);
-//       };
-//     }
-    
-//     if (analyzeUploadBtn) {
-//       const originalClick = analyzeUploadBtn.onclick;
-//       analyzeUploadBtn.onclick = async (e) => {
-//         if (originalClick) await originalClick.call(analyzeUploadBtn, e);
-        
-//         setTimeout(() => {
-//           this.broadcastFormData('ai-analysis');
-//         }, 1000);
-//       };
-//     }
-//   }
-
-//   interceptKodeGeneration() {
-//     const generateBtn = document.getElementById('generateKodeBtn');
-//     if (!generateBtn) return;
-    
-//     generateBtn.addEventListener('click', () => {
-//       setTimeout(() => {
-//         const kodeValue = document.getElementById('kode_sekolah')?.value;
-//         if (kodeValue && kodeValue !== 'Loading...' && kodeValue !== 'Error') {
-//           this.broadcastKodeGeneration(kodeValue);
-//         }
-//       }, 1500);
-//     });
-//   }
-
-//   broadcastAIAnalysis(analysisData) {
-//     const payload = {
-//       type: 'ai-analysis',
-//       sessionId: this.sessionId,
-//       timestamp: Date.now(),
-//       data: analysisData
-//     };
-
-//     this.channel.send({
-//       type: 'broadcast',
-//       event: 'ai-analysis-complete',
-//       payload: payload
-//     });
-
-//     this.showSyncStatus('syncing');
-//   }
-
-//   handleAIAnalysisUpdate(payload) {
-//     if (payload.payload.sessionId === this.sessionId) {
-//       return;
-//     }
-
-//     this.isSyncing = true;
-    
-//     const data = payload.payload.data;
-    
-//     this.setFieldValue('judul', data.title || '');
-//     this.setFieldValue('pengarang', data.author || '');
-//     this.setFieldValue('illustrator', data.illustrator || '');
-//     this.setFieldValue('publisher', data.publisher || '');
-//     this.setFieldValue('series', data.series || '');
-//     this.setFieldValue('isbn', data.isbn || '');
-//     this.setFieldValue('ddcNumber', data.ddcNumber || data.ddc || '');
-//     this.setFieldValue('quantity', data.quantity || '1');
-//     this.setFieldValue('sinopsis', data.synopsis || '');
-    
-//     if (data.category || data.genre) {
-//       this.setSelectValue('kategori', data.category || data.genre);
-//     }
-    
-//     if (data.image || data.gambar) {
-//       const imageUrl = data.image || data.gambar;
-//       this.setFieldValue('gambarLink', imageUrl);
-      
-//       const previewImg = document.getElementById('previewImage');
-//       if (previewImg) {
-//         previewImg.src = imageUrl;
-//         previewImg.style.display = 'block';
-//       }
-//     }
-    
-//     this.flashFormFields('ai-analysis');
-//     this.showNotification('🤖 AI Analysis results synced from another device', 'success');
-    
-//     setTimeout(() => {
-//       this.isSyncing = false;
-//     }, 100);
-//   }
-
-//   broadcastKodeGeneration(kode) {
-//     const payload = {
-//       type: 'kode-generation',
-//       sessionId: this.sessionId,
-//       timestamp: Date.now(),
-//       kode: kode
-//     };
-
-//     this.channel.send({
-//       type: 'broadcast',
-//       event: 'kode-generated',
-//       payload: payload
-//     });
-
-//     this.showSyncStatus('syncing');
-//   }
-
-//   handleKodeUpdate(payload) {
-//     if (payload.payload.sessionId === this.sessionId) {
-//       return;
-//     }
-
-//     this.isSyncing = true;
-    
-//     const kode = payload.payload.kode;
-//     this.setFieldValue('kode_sekolah', kode);
-    
-//     this.flashField('kode_sekolah');
-//     this.showNotification(`🔢 Kode Sekolah synced: ${kode}`, 'info');
-    
-//     setTimeout(() => {
-//       this.isSyncing = false;
-//     }, 100);
-//   }
-
-//   broadcastFormData(source = 'manual') {
-//     const formData = {
-//       kode_sekolah: document.getElementById('kode_sekolah')?.value || '',
-//       judul: document.getElementById('judul')?.value || '',
-//       pengarang: document.getElementById('pengarang')?.value || '',
-//       illustrator: document.getElementById('illustrator')?.value || '',
-//       publisher: document.getElementById('publisher')?.value || '',
-//       series: document.getElementById('series')?.value || '',
-//       kategori: document.getElementById('kategori')?.value || '',
-//       isbn: document.getElementById('isbn')?.value || '',
-//       ddcNumber: document.getElementById('ddcNumber')?.value || '',
-//       gambarLink: document.getElementById('gambarLink')?.value || '',
-//       quantity: document.getElementById('quantity')?.value || '1',
-//       sinopsis: document.getElementById('sinopsis')?.value || '',
-//       sessionId: this.sessionId,
-//       timestamp: Date.now(),
-//       source: source
-//     };
-
-//     if (JSON.stringify(formData) === JSON.stringify(this.lastBroadcastData)) {
-//       return;
-//     }
-    
-//     this.lastBroadcastData = formData;
-
-//     this.channel.send({
-//       type: 'broadcast',
-//       event: 'form-update',
-//       payload: formData
-//     });
-
-//     this.showSyncStatus('syncing');
-//   }
-
-//   handleFormUpdate(payload) {
-//     if (payload.payload.sessionId === this.sessionId) {
-//       return;
-//     }
-
-//     this.isSyncing = true;
-
-//     const data = payload.payload;
-    
-//     this.setFieldValue('kode_sekolah', data.kode_sekolah);
-//     this.setFieldValue('judul', data.judul);
-//     this.setFieldValue('pengarang', data.pengarang);
-//     this.setFieldValue('illustrator', data.illustrator);
-//     this.setFieldValue('publisher', data.publisher);
-//     this.setFieldValue('series', data.series);
-//     this.setSelectValue('kategori', data.kategori);
-//     this.setFieldValue('isbn', data.isbn);
-//     this.setFieldValue('ddcNumber', data.ddcNumber);
-//     this.setFieldValue('gambarLink', data.gambarLink);
-//     this.setFieldValue('quantity', data.quantity);
-//     this.setFieldValue('sinopsis', data.sinopsis);
-
-//     if (data.gambarLink) {
-//       const previewImg = document.getElementById('previewImage');
-//       if (previewImg) {
-//         previewImg.src = data.gambarLink;
-//         previewImg.style.display = 'block';
-//       }
-//     }
-
-//     this.flashFormFields(data.source);
-//     this.showSyncStatus('synced');
-
-//     setTimeout(() => {
-//       this.isSyncing = false;
-//     }, 100);
-//   }
-
-//   setFieldValue(fieldId, value) {
-//     const field = document.getElementById(fieldId);
-//     if (!field || field.value === value) return;
-
-//     field.value = value;
-
-//     const event = new Event('change', { bubbles: true });
-//     field.dispatchEvent(event);
-//   }
-
-//   setSelectValue(fieldId, value) {
-//     const select = document.getElementById(fieldId);
-//     selectOrCreateCategoryOption(select, value);
-//   }
-
-//   flashFormFields(source = 'manual') {
-//     const modal = document.querySelector('#exampleModal .modal-body');
-//     if (!modal) return;
-    
-//     const colors = {
-//       'ai-analysis': '#e7f1ff',
-//       'manual': '#fff3cd',
-//       'kode-generation': '#d1e7dd'
-//     };
-    
-//     const color = colors[source] || '#f8f9fa';
-    
-//     modal.style.transition = 'background-color 0.5s ease';
-//     modal.style.backgroundColor = color;
-    
-//     setTimeout(() => {
-//       modal.style.backgroundColor = '';
-//     }, 1000);
-//   }
-
-//   flashField(fieldId) {
-//     const field = document.getElementById(fieldId);
-//     if (!field) return;
-    
-//     field.style.transition = 'all 0.3s ease';
-//     field.style.backgroundColor = '#ffd700';
-//     field.style.transform = 'scale(1.02)';
-    
-//     setTimeout(() => {
-//       field.style.backgroundColor = '';
-//       field.style.transform = '';
-//     }, 500);
-//   }
-
-//   showSyncStatus(status) {
-//     let indicator = document.getElementById('formSyncStatus');
-    
-//     if (!indicator) {
-//       indicator = document.createElement('div');
-//       indicator.id = 'formSyncStatus';
-//       indicator.style.cssText = `
-//         position: fixed;
-//         bottom: 20px;
-//         right: 20px;
-//         padding: 10px 16px;
-//         border-radius: 20px;
-//         font-size: 12px;
-//         font-weight: 500;
-//         z-index: 9999;
-//         box-shadow: 0 2px 8px rgba(0,0,0,0.15);
-//         transition: all 0.3s ease;
-//       `;
-//       document.body.appendChild(indicator);
-//     }
-
-//     if (status === 'ready') {
-//       indicator.style.background = '#d1e7dd';
-//       indicator.style.color = '#0f5132';
-//       indicator.innerHTML = '🟢 Form sync ready';
-      
-//       setTimeout(() => {
-//         indicator.style.opacity = '0.5';
-//       }, 2000);
-//     } else if (status === 'syncing') {
-//       indicator.style.background = '#cfe2ff';
-//       indicator.style.color = '#084298';
-//       indicator.style.opacity = '1';
-//       indicator.innerHTML = '🔄 Syncing...';
-//     } else if (status === 'synced') {
-//       indicator.style.background = '#d1e7dd';
-//       indicator.style.color = '#0f5132';
-//       indicator.style.opacity = '1';
-//       indicator.innerHTML = '✅ Synced!';
-      
-//       setTimeout(() => {
-//         indicator.style.opacity = '0.5';
-//       }, 1000);
-//     }
-//   }
-
-//   showNotification(message, type = 'info') {
-//     let toastContainer = document.getElementById('toastContainer');
-    
-//     if (!toastContainer) {
-//       toastContainer = document.createElement('div');
-//       toastContainer.id = 'toastContainer';
-//       toastContainer.style.cssText = `
-//         position: fixed;
-//         top: 70px;
-//         right: 20px;
-//         z-index: 9999;
-//       `;
-//       document.body.appendChild(toastContainer);
-//     }
-    
-//     const toastId = 'toast-' + Date.now();
-//     const bgColor = {
-//       'success': 'success',
-//       'info': 'info',
-//       'warning': 'warning',
-//       'error': 'danger'
-//     }[type] || 'primary';
-    
-//     const toastHTML = `
-//       <div id="${toastId}" class="toast" role="alert" style="min-width: 250px;">
-//         <div class="toast-header bg-${bgColor} text-white">
-//           <strong class="me-auto">📡 Real-time Sync</strong>
-//           <button type="button" class="btn-close btn-close-white" data-bs-dismiss="toast"></button>
-//         </div>
-//         <div class="toast-body">
-//           ${message}
-//         </div>
-//       </div>
-//     `;
-    
-//     toastContainer.insertAdjacentHTML('beforeend', toastHTML);
-    
-//     const toastElement = document.getElementById(toastId);
-//     const toast = new bootstrap.Toast(toastElement, { autohide: true, delay: 4000 });
-//     toast.show();
-    
-//     toastElement.addEventListener('hidden.bs.toast', () => {
-//       toastElement.remove();
-//     });
-//   }
-
-//   disconnect() {
-//     if (this.channel) {
-//       window.supabase_client.removeChannel(this.channel);
-//     }
-//   }
-// }
-
-// let formSync = null;
-
-// document.addEventListener('DOMContentLoaded', () => {
-//   setTimeout(() => {
-//     formSync = new FormSyncManager();
-//     formSync.init();
-//     window.formSync = formSync;
-//   }, 1000);
-// });
-
-// document.getElementById('exampleModal')?.addEventListener('shown.bs.modal', () => {
-//   if (formSync && !formSync.channel) {
-//     formSync.init();
-//   }
-// });
-
-// window.addEventListener('beforeunload', () => {
-//   if (formSync) {
-//     formSync.disconnect();
-//   }
-// });
-</script>
-
-<style>
-  /* #formSyncStatus {
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    padding: 10px 16px;
-    border-radius: 20px;
-    font-size: 12px;
-    font-weight: 500;
-    z-index: 9999;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.15);
-    transition: all 0.3s ease;
-  }
-
-  @media (max-width: 768px) {
-    #formSyncStatus {
-      bottom: 10px;
-      right: 10px;
-      font-size: 10px;
-      padding: 8px 12px;
-    }
-  }
-
-  @keyframes formFlash {
-    0%, 100% {
-      background-color: transparent;
-    }
-    50% {
-      background-color: #e7f1ff;
-    }
-  }
-
-  .form-syncing {
-    animation: formFlash 0.5s ease-in-out;
-  } */
-</style>
 <?= $this->endSection() ?>

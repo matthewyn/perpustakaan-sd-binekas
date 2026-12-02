@@ -382,10 +382,6 @@ class BookManagementController extends Controller
                 ]);
             }
 
-            $this->invalidateBooksCache(["select" => "id,title,quantity,is_one_day_book"]);
-            $this->invalidateBooksCache(["select" => "id,title"]);
-            $this->invalidateBooksCache(["select" => "code"]);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
             
             return $this->response->setJSON([
                 "success" => true,
@@ -445,11 +441,6 @@ class BookManagementController extends Controller
             }
 
             $this->cache->delete("book_borrowers_" . $bookId);
-            $this->invalidateBooksCache(["select" => "id,title,quantity,is_one_day_book"]);
-            $this->invalidateBooksCache(["select" => "id,title"]);
-            $this->invalidateBooksCache(["select" => "code"]);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
-            $this->invalidateBooksCache([]);
 
             return redirect()
                 ->to("/management-buku")
