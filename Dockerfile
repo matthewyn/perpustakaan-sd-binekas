@@ -1,8 +1,8 @@
 FROM php:8.2-cli
 
-# Install system dependencies for PHP & Node.js
+# Install system dependencies for PHP
 RUN apt-get update && apt-get install -y \
-    zip unzip wget curl libicu-dev gnupg2 \
+    zip unzip wget curl libicu-dev \
     && docker-php-ext-install intl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -13,21 +13,11 @@ RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" \
     && php -r "unlink('composer-setup.php');" \
     && mv composer.phar /usr/local/bin/composer
 
-# Install Node.js & npm (LTS version)
-RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - \
-    && apt-get install -y nodejs \
-    && node -v \
-    && npm -v
-
 WORKDIR /usr/src/myapp
 
 # Install PHP dependencies
 COPY composer.json composer.lock ./
 RUN composer install
-
-# Install Node.js dependencies
-COPY package.json package-lock.json ./
-RUN npm install
 
 # Copy the rest of the application
 COPY . .

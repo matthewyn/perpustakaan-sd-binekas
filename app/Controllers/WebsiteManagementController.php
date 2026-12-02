@@ -3,7 +3,6 @@
 namespace App\Controllers;
 
 use CodeIgniter\Controller;
-use App\Libraries\SupabaseDB;
 
 class WebsiteManagementController extends Controller
 {

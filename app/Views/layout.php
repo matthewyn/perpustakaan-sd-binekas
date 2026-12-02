@@ -246,11 +246,7 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
     <script defer src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
     
     <script defer src="<?= base_url('js/plugins/flot/jquery.flot.js') ?>"></script>
-    <script defer src="<?= base_url('js/plugins/flot/jquery.flot.tooltip.min.js') ?>"></script>
-    <script defer src="<?= base_url('js/plugins/flot/jquery.flot.spline.js') ?>"></script>
     <script defer src="<?= base_url('js/plugins/flot/jquery.flot.resize.js') ?>"></script>
-    <script defer src="<?= base_url('js/plugins/flot/jquery.flot.pie.js') ?>"></script>
-    <script defer src="<?= base_url('js/plugins/flot/jquery.flot.symbol.js') ?>"></script>
     <script defer src="<?= base_url('js/plugins/flot/jquery.flot.time.js') ?>"></script>
     <script defer src="<?= base_url('js/toast.js') ?>"></script>
 
