@@ -28,7 +28,6 @@ $routes->post(
 
 $routes->get("transaction/borrowings", "TransactionController::getBorrowings");
 $routes->get("transaction/borrowings-all", "TransactionController::getAllBorrowings");
-$routes->get("transaction/returns", "TransactionController::getReturns");
 $routes->get("transaction/returns-all", "TransactionController::getAllReturns");
 
 $routes->match(

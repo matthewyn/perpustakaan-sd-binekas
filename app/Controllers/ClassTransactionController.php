@@ -390,7 +390,7 @@ class ClassTransactionController extends Controller
                 }
                 $affectedUsers[$userId] = true;
 
-                $this->cache->delete("book_borrowers_" . $bookId);
+
 
                 $processedCount++;
             }

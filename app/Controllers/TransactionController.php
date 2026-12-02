@@ -4,9 +4,7 @@ namespace App\Controllers;
 
 use CodeIgniter\Controller;
 use App\Traits\TransactionTrait;
-use App\Traits\UserTrait;
 use App\Traits\BookTrait;
-use App\Traits\ClassTrait;
 
 ini_set("max_execution_time", 1000);
 ini_set("memory_limit", "512M");
@@ -15,12 +13,9 @@ class TransactionController extends Controller
 {
     use TransactionTrait;
     use BookTrait;
-    use UserTrait;
-    use ClassTrait;
     private $supabaseUrl;
     private $supabaseKey;
     private $cache;
-    private $maxCompletedTransactions = 60;
 
     public function __construct()
     {
@@ -76,154 +71,29 @@ class TransactionController extends Controller
         // Even an ambiguous transport failure may have committed a write.
         \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
 
+        $error = curl_error($ch);
         curl_close($ch);
+        if ($error) return ["error" => $error];
 
         if ($httpCode >= 400) {
             return ["error" => "HTTP Error " . $httpCode];
         }
 
-        return json_decode($response, true);
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
     }
 
-    private function fetchStudentClassMap(): array
+    private function libraryHistory(): array
     {
-        $classMap = [];
-        $students = $this->supabaseRequest("GET", "students", null, [
-            "select" => "user_id,class_id",
-        ]);
-
-        if (is_array($students)) {
-            foreach ($students as $student) {
-                if (!empty($student["user_id"])) {
-                    $classMap[(string) $student["user_id"]] = $student["class_id"] ?? null;
-                }
-            }
-        }
-
-        return $classMap;
-    }
-
-    private function fetchBookTitleMap(array $queryParams = []): array
-    {
-        $params = array_merge([
-            "select" => "id,title",
-            "is_test_data" => null,
-        ], $queryParams);
-
-        $allBooks = $this->fetchAllBooks($params);
-        $bookMap = [];
-
-        foreach ($allBooks as $book) {
-            if (isset($book["id"])) {
-                $bookMap[(string) $book["id"]] = $book["title"] ?? "";
-            }
-        }
-
-        return $bookMap;
-    }
-
-    private function lookupBookTitleById($bookId): string
-    {
-        if (empty($bookId)) {
-            return "";
-        }
-
-        $book = $this->supabaseRequest("GET", "books_view", null, [
-            "id" => "eq." . $bookId,
-            "select" => "title",
-            "limit" => 1,
-        ]);
-
-        if (is_array($book) && !empty($book[0]["title"])) {
-            return $book[0]["title"];
-        }
-
-        return "";
+        $reader = new \App\Libraries\LibraryLoanData($this->cache,
+            fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+        return $reader->history((string) session()->get('role'), session()->get('user_id'));
     }
 
     public function peminjaman()
     {
-        $currentRole = session()->get("role");
-        $currentPicId = session()->get("user_id");
-
-        // Get all transactions with pagination
-        $transactions = $this->fetchAllTransactions([
-            "select" => "id,user_id,book_id,tanggal,type,status",
-            "order" => "created_at.desc",
-        ]);
-
-        // Get users, classes, books with pagination and caching
-        $users = $this->fetchAllUsers(["select" => "id,nama,class_id"]);
-        $classes = $this->fetchAllClasses(["select" => "id,nama_kelas"]);
-        $books = $this->fetchAllBooks(["select" => "id,title"]);
-        $studentClassMap = $this->fetchStudentClassMap();
-
-        $usersById = [];
-        foreach ($users as $user) {
-            $usersById[$user["id"]] = $user;
-        }
-
-        $classesById = [];
-        foreach ($classes as $class) {
-            $classesById[$class["id"]] = $class;
-        }
-
-        $booksById = [];
-        foreach ($books as $book) {
-            $booksById[$book["id"]] = $book;
-        }
-
-        // Proses transactions
-        $borrowRows = [];
-        $returnRows = [];
-
-        foreach ($transactions as $t) {
-            if (
-                $currentRole !== "admin" &&
-                (string) ($t["pic_id"] ?? "") !== (string) $currentPicId
-            ) {
-                continue;
-            }
-
-            $userId = $t["user_id"];
-            $bookId = $t["book_id"];
-
-            $user =
-                $userId && isset($usersById[$userId])
-                    ? $usersById[$userId]
-                    : null;
-            $nama = $user ? $user["nama"] ?? "-" : "-";
-
-            // Get class name from user class_id or student class record
-            $classId = $user["class_id"] ?? $studentClassMap[(string) $userId] ?? null;
-            $className =
-                $classId && isset($classesById[$classId])
-                    ? $classesById[$classId]["nama_kelas"] ?? "-"
-                    : "-";
-
-            // Try to get judul from books table
-            $judul = "-";
-            $judul =
-                $bookId && isset($booksById[$bookId])
-                    ? $booksById[$bookId]["title"] ?? "-"
-                    : "-";
-
-            $row = [
-                "nama" => $nama,
-                "judul" => $judul,
-                "class" => $className,
-                "tanggal" => $t["tanggal"],
-                "status" => $t["status"],
-                "user_id" => $userId,
-                "book_id" => $bookId,
-            ];
-
-            if ($t["type"] === "borrow") {
-                $borrowRows[] = $row;
-            } elseif ($t["type"] === "return") {
-                $returnRows[] = $row;
-            }
-        }
+        $transactions = $this->libraryHistory();
+        $books = $this->fetchAllBooks(['select' => 'id']);
 
         // Calculate statistics
         $totalAvailable = count($books);
@@ -322,8 +192,6 @@ class TransactionController extends Controller
                     : 0);
 
         $data = [
-            "borrowings" => $borrowRows,
-            "returns" => $returnRows,
             "totalBorrowed" => $totalBorrowed,
             "totalReturned" => $totalReturned,
             "totalAvailable" => $totalAvailable,
@@ -341,11 +209,7 @@ class TransactionController extends Controller
         try {
             $userId = $this->request->getPost("user_id");
             $bookId = $this->request->getPost("book_id");
-            $namaCari = $this->request->getPost("namaCari");
-            $judulCari = $this->request->getPost("judulCari");
             $tanggal = $this->request->getPost("tanggal") ?: date("Y-m-d");
-            $picName = session()->get("name");
-            $picUsername = session()->get("username");
             $picId = session()->get("user_id");
 
             if (empty($userId) || empty($bookId)) {
@@ -527,7 +391,6 @@ class TransactionController extends Controller
                 $borrow = $borrowTransaction[0];
                 $userId = $borrow["user_id"];
                 $bookId = $borrow["book_id"];
-                $borrowDate = $borrow["tanggal"];
                 $dueDate = $borrow["due_date"];
                 $bookCondition = $loanStatusMap[$loanId] ?? "baik";
 
@@ -603,298 +466,28 @@ class TransactionController extends Controller
         }
     }
 
-    public function getBorrowings()
+    private function transactionResponse(string $type, bool $paginate = false)
     {
+        $key = $type === 'borrow' ? 'borrowings' : 'returns';
         try {
-            $currentRole = session()->get("role");
-            $currentPicId = session()->get("user_id");
-            $classIdFilter = $this->request->getVar("class_id");
-
-            log_message(
-                "info",
-                "getBorrowings called with class_id filter: " .
-                    ($classIdFilter ?? "none")
-            );
-
-            $params = [
-                "type" => "eq.borrow",
-                "status" => "eq.active",
-                "select" => "id,user_id,book_id,tanggal,status",
-                "order" => "created_at.desc",
-            ];
-
-            // Apply PIC filter for non-admin
-            if ($currentRole !== "admin") {
-                $params["pic_id"] = "eq." . $currentPicId;
+            $classId = $this->request->getVar('class_id');
+            if ($classId === '') $classId = null;
+            if ($classId !== null && !filter_var($classId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                return $this->response->setStatusCode(422)->setJSON(['success' => false, $key => [], 'totalCount' => 0]);
             }
-
-            // Fetch all transactions with pagination
-            $transactions = $this->fetchAllTransactions($params);
-
-            if (!empty($transactions)) {
-                $allUsers = $this->fetchAllUsers([
-                    "select" => "id,nama,class_id",
-                ]);
-                $studentClassMap = $this->fetchStudentClassMap();
-
-                // Create user lookup map
-                $userMap = [];
-                foreach ($allUsers as $user) {
-                    $userMap[$user["id"]] = [
-                        "nama" => $user["nama"] ?? "-",
-                        "class_id" => $user["class_id"] ?? $studentClassMap[(string) $user["id"]] ?? null,
-                    ];
-                }
-
-                $bookMap = $this->fetchBookTitleMap();
-
-                $activeTransactions = [];
-                foreach ($transactions as $t) {
-                    // Add book title
-                    if (!empty($t["book_id"])) {
-                        $bookId = (string) $t["book_id"];
-                        $t["book_title"] = $bookMap[$bookId] ?? $this->lookupBookTitleById($t["book_id"]);
-                        $t["book_title"] = $t["book_title"] ?: "-";
-                    } else {
-                        $t["book_title"] = "-";
-                    }
-
-                    // Add user info and class_id
-                    if (
-                        !empty($t["user_id"]) &&
-                        isset($userMap[$t["user_id"]])
-                    ) {
-                        $t["user_name"] = $userMap[$t["user_id"]]["nama"];
-                        $t["user_class_id"] =
-                            $userMap[$t["user_id"]]["class_id"];
-                    } else {
-                        $t["user_name"] = "-";
-                        $t["user_class_id"] = null;
-                    }
-
-                    // Filter by class_id if specified
-                    if ($classIdFilter !== null) {
-                        if ($t["user_class_id"] == $classIdFilter) {
-                            $activeTransactions[] = $t;
-                        }
-                    } else {
-                        $activeTransactions[] = $t;
-                    }
-                }
-
-                $transactions = $activeTransactions;
-            }
-
-            return $this->response->setJSON([
-                "success" => true,
-                "borrowings" => $transactions,
-            ]);
+            $rows = \App\Libraries\LibraryLoanData::select($this->libraryHistory(), $type, !$paginate && $type === 'borrow', $classId);
+            $totalCount = count($rows);
+            $page = max(1, (int) ($this->request->getVar('page') ?? 1));
+            $limit = min(100, max(1, (int) ($this->request->getVar('limit') ?? 10)));
+            if ($paginate && $this->request->getVar('all') != '1') $rows = array_slice($rows, ($page - 1) * $limit, $limit);
+            return $this->response->setJSON(['success' => true, $key => $rows, 'totalCount' => $totalCount, 'page' => $page, 'limit' => $limit]);
         } catch (\Exception $e) {
-            log_message("error", "Error in getBorrowings: " . $e->getMessage());
-            return $this->response->setJSON([
-                "success" => false,
-                "borrowings" => [],
-            ]);
+            log_message('error', 'Library transactions: ' . $e->getMessage());
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, $key => [], 'totalCount' => 0, 'message' => 'Data transaksi gagal dimuat. Silakan coba lagi.']);
         }
     }
 
-    public function getAllBorrowings()
-    {
-        try {
-            $currentRole = session()->get("role");
-            $currentPicId = session()->get("user_id");
-            $classIdFilter = $this->request->getVar("class_id");
-            $page = (int) ($this->request->getVar("page") ?? 1);
-            $limit = (int) ($this->request->getVar("limit") ?? 10);
-            $returnAll = $this->request->getVar("all") == "1";
-
-            log_message(
-                "info",
-                "getAllBorrowings called with class_id filter: " .
-                    ($classIdFilter ?? "none")
-            );
-
-            $allParams = [
-                "type" => "eq.borrow",
-                "select" => "id,user_id,book_id,tanggal,status",
-                "order" => "created_at.desc",
-            ];
-
-            if ($currentRole !== "admin") {
-                $allParams["pic_id"] = "eq." . $currentPicId;
-            }
-
-            $allTransactions = $this->fetchAllTransactions($allParams);
-
-            $totalCount = count($allTransactions);
-
-            if ($returnAll) {
-                $transactions = $allTransactions;
-            } else {
-                $offset = ($page - 1) * $limit;
-                $transactions = array_slice($allTransactions, $offset, $limit);
-            }
-
-            if (!empty($transactions)) {
-                $bookMap = $this->fetchBookTitleMap();
-
-                foreach ($transactions as &$t) {
-                    if (!empty($t["book_id"])) {
-                        $bookId = (string) $t["book_id"];
-                        $t["book_title"] = $bookMap[$bookId] ?? $this->lookupBookTitleById($t["book_id"]);
-                        $t["book_title"] = $t["book_title"] ?: "-";
-                    } else {
-                        $t["book_title"] = "-";
-                    }
-                }
-                unset($t);
-            }
-
-            return $this->response->setJSON([
-                "success" => true,
-                "borrowings" => $transactions,
-                "totalCount" => $totalCount,
-                "page" => $page,
-                "limit" => $limit,
-            ]);
-        } catch (\Exception $e) {
-            log_message(
-                "error",
-                "Error in apiAllBorrowings: " . $e->getMessage()
-            );
-            return $this->response->setJSON([
-                "success" => false,
-                "borrowings" => [],
-                "totalCount" => 0,
-            ]);
-        }
-    }
-
-    public function getReturns()
-    {
-        try {
-            $currentRole = session()->get("role");
-            $currentPicId = session()->get("user_id");
-            $classIdFilter = $this->request->getVar("class_id");
-
-            $params = [
-                "type" => "eq.return",
-                "select" => "id,user_id,book_id,tanggal,status",
-                "order" => "created_at.desc",
-            ];
-
-            if ($currentRole !== "admin") {
-                $params["pic_id"] = "eq." . $currentPicId;
-            }
-
-            $transactions = $this->fetchAllTransactions($params);
-
-            if ($classIdFilter !== null && !empty($transactions)) {
-                $allUsers = $this->fetchAllUsers([
-                    "select" => "id,nama,class_id",
-                ]);
-                $studentClassMap = $this->fetchStudentClassMap();
-
-                $userMap = [];
-                foreach ($allUsers as $user) {
-                    $userMap[$user["id"]] = [
-                        "nama" => $user["nama"] ?? "-",
-                        "class_id" => $user["class_id"] ?? $studentClassMap[(string) $user["id"]] ?? null,
-                    ];
-                }
-
-                $filteredTransactions = [];
-                foreach ($transactions as $t) {
-                    if (
-                        !empty($t["user_id"]) &&
-                        isset($userMap[$t["user_id"]])
-                    ) {
-                        $t["user_name"] = $userMap[$t["user_id"]]["nama"];
-                        $t["user_class_id"] =
-                            $userMap[$t["user_id"]]["class_id"];
-
-                        if ($t["user_class_id"] == $classIdFilter) {
-                            $filteredTransactions[] = $t;
-                        }
-                    }
-                }
-                $transactions = $filteredTransactions;
-            }
-
-            return $this->response->setJSON([
-                "success" => true,
-                "returns" => $transactions,
-            ]);
-        } catch (\Exception $e) {
-            log_message("error", "Error in getReturns: " . $e->getMessage());
-            return $this->response->setJSON([
-                "success" => false,
-                "returns" => [],
-            ]);
-        }
-    }
-
-    public function getAllReturns()
-    {
-        try {
-            $currentRole = session()->get("role");
-            $currentPicId = session()->get("user_id");
-            $classIdFilter = $this->request->getVar("class_id");
-            $page = (int) ($this->request->getVar("page") ?? 1);
-            $limit = (int) ($this->request->getVar("limit") ?? 10);
-            $returnAll = $this->request->getVar("all") == "1";
-
-            $allParams = [
-                "type" => "eq.return",
-                "select" => "id,user_id,book_id,tanggal,status",
-                "order" => "created_at.desc",
-            ];
-
-            if ($currentRole !== "admin") {
-                $allParams["pic_id"] = "eq." . $currentPicId;
-            }
-
-            $allTransactions = $this->fetchAllTransactions($allParams);
-
-            $totalCount = count($allTransactions);
-
-            if ($returnAll) {
-                $transactions = $allTransactions;
-            } else {
-                $offset = ($page - 1) * $limit;
-                $transactions = array_slice($allTransactions, $offset, $limit);
-            }
-
-            if (!empty($transactions)) {
-                $bookMap = $this->fetchBookTitleMap();
-
-                foreach ($transactions as &$t) {
-                    if (!empty($t["book_id"])) {
-                        $bookId = (string) $t["book_id"];
-                        $t["book_title"] = $bookMap[$bookId] ?? $this->lookupBookTitleById($t["book_id"]);
-                        $t["book_title"] = $t["book_title"] ?: "-";
-                    } else {
-                        $t["book_title"] = "-";
-                    }
-                }
-
-                unset($t);
-            }
-
-            return $this->response->setJSON([
-                "success" => true,
-                "returns" => $transactions,
-                "totalCount" => $totalCount,
-                "page" => $page,
-                "limit" => $limit,
-            ]);
-        } catch (\Exception $e) {
-            log_message("error", "Error in getAllReturns: " . $e->getMessage());
-            return $this->response->setJSON([
-                "success" => false,
-                "returns" => [],
-                "totalCount" => 0,
-            ]);
-        }
-    }
+    public function getBorrowings() { return $this->transactionResponse('borrow'); }
+    public function getAllBorrowings() { return $this->transactionResponse('borrow', true); }
+    public function getAllReturns() { return $this->transactionResponse('return', true); }
 }

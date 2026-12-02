@@ -544,29 +544,24 @@ document.addEventListener("DOMContentLoaded", () => {
         throw new Error(data?.message || `Server error: ${response.status}. Silakan coba lagi.`);
       }
 
-      if (data.success) {
-        updateStep('step3', 'completed');
-        
-        await new Promise(resolve => setTimeout(resolve, 500));
-        
-        saveCompleted = true;
-        awaitingRfid = false;
-        rfidModal.hide();
-        $('#exampleModal').modal('hide');
-        
-        let successMsg = '✅ Buku berhasil ditambahkan!\n\n';
-        successMsg += `RFID: ${rfidValue}\n`;
-        successMsg += `Kode sekolah: ${data.data?.[0]?.code || pendingBookData.kode_sekolah}\n`;
-        if (cloudinaryImageUrl) {
-          successMsg += `Gambar: ${cloudinaryImageUrl}`;
-        }
-        
-        alert(successMsg);
-        location.reload();
-      } else {
-        updateStep('step3', 'failed');
-        alert('❌ Gagal menyimpan ke database: ' + data.message);
+      updateStep('step3', 'completed');
+      
+      await new Promise(resolve => setTimeout(resolve, 500));
+      
+      saveCompleted = true;
+      awaitingRfid = false;
+      rfidModal.hide();
+      $('#exampleModal').modal('hide');
+      
+      let successMsg = '✅ Buku berhasil ditambahkan!\n\n';
+      successMsg += `RFID: ${rfidValue}\n`;
+      successMsg += `Kode sekolah: ${data.data?.[0]?.code || pendingBookData.kode_sekolah}\n`;
+      if (cloudinaryImageUrl) {
+        successMsg += `Gambar: ${cloudinaryImageUrl}`;
       }
+      
+      alert(successMsg);
+      location.reload();
 
     } catch (error) {
       console.error('❌ Process error:', error);
@@ -821,7 +816,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  window.analyzeImage = analyzeImage;
 
   function loadNextKodeSekolah() {
     if (nextCodeRequest && nextCodeRequest.readyState !== 4) return;
