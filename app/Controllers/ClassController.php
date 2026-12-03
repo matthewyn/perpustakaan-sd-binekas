@@ -270,17 +270,6 @@ class ClassController extends Controller
         }
 
 
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama",
-        ]);
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn",
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
 
         return $this->response->setJSON([
             "success" => true,
@@ -330,17 +319,6 @@ class ClassController extends Controller
         }
 
 
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama",
-        ]);
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn",
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
 
         return $this->response->setJSON([
             "success" => true,
@@ -363,7 +341,6 @@ class ClassController extends Controller
             ]);
         }
 
-        $this->invalidateUserCache([]);
 
         return $this->response->setJSON([
             "success" => true,
@@ -465,7 +442,6 @@ class ClassController extends Controller
         }
 
 
-        $this->invalidateUserCache([]);
 
         return $this->response->setJSON([
             "success" => true,

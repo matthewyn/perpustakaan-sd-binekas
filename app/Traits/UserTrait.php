@@ -34,7 +34,10 @@ trait UserTrait
     private function fetchAllUsers($queryParams = [])
     {
         // Try cache first
-        $cacheKey = "all_users_class_" . md5(json_encode($queryParams));
+        $paramsForKey = $this->normalizeUserQueryParams($queryParams);
+        ksort($paramsForKey);
+        $version = $this->cache->get('class_loan_version_directory') ?? 'initial';
+        $cacheKey = 'all_users_' . hash('sha256', $version . json_encode($paramsForKey));
         $cachedUsers = $this->cache->get($cacheKey);
 
         if ($cachedUsers !== null) {
@@ -65,7 +68,7 @@ trait UserTrait
                     "error",
                     "Error fetching users at offset " . $offset
                 );
-                break;
+                throw new \RuntimeException('Data pengguna gagal dimuat');
             }
 
             $count = count($users);
@@ -88,25 +91,9 @@ trait UserTrait
 
         log_message("info", "Total users fetched: " . count($allUsers));
 
-        $this->cache->save($cacheKey, $allUsers, 24 * 60 * 60); // Cache for 24 hours
+        $this->cache->save($cacheKey, $allUsers, 60); // Cache for one minute
 
         return $allUsers;
-    }
-
-    private function invalidateUserCache($queryParams = []): void
-    {
-        if (empty($queryParams)) {
-            // No params = nuke all user cache keys
-            // CodeIgniter's file cache doesn't support pattern deletion,
-            // so we delete the known common keys or use cache()->clean()
-            $this->cache->clean();
-            log_message('info', 'Users cache cleared (all)');
-            return;
-        }
-
-        $cacheKey = 'all_users_class_' . md5(json_encode($queryParams));
-        $this->cache->delete($cacheKey);
-        log_message('info', 'Users cache invalidated for key: ' . $cacheKey);
     }
 
     private function createNormalizedUser(array $userData, ?array $studentData = null, ?array $teacherData = null)
@@ -147,7 +134,8 @@ trait UserTrait
             "limit" => 1,
         ]);
 
-        if (!isset($existing["error"]) && !empty($existing)) {
+        if (!is_array($existing) || isset($existing['error'])) return $existing ?? ['error' => 'User lookup failed'];
+        if (!empty($existing)) {
             return $this->supabaseRequest("PATCH", "students?user_id=eq." . $userId, $studentData);
         }
 
@@ -168,7 +156,8 @@ trait UserTrait
             "limit" => 1,
         ]);
 
-        if (!isset($existing["error"]) && !empty($existing)) {
+        if (!is_array($existing) || isset($existing['error'])) return $existing ?? ['error' => 'User lookup failed'];
+        if (!empty($existing)) {
             return $this->supabaseRequest("PATCH", "teachers?user_id=eq." . $userId, $teacherData);
         }
 

@@ -199,7 +199,7 @@
                                 <div class="mb-3">
                                     <label for="siswaNisn" class="form-label required">NISN</label>
                                     <input type="text" class="form-control" id="siswaNisn" 
-                                           name="nisn" required>
+                                           name="nisn" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" title="NISN harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." required>
                                 </div>
                             </div>
                             <div class="col-md-6">
@@ -223,7 +223,7 @@
                             <div class="col-md-6">
                                 <div class="mb-3">
                                     <label for="siswaMaxBorrow" class="form-label required">Maksimal Peminjaman</label>
-                                    <input type="number" name="maxBorrow" class="form-control" id="siswaMaxBorrow" min="1" required>
+                                    <input type="number" name="maxBorrow" class="form-control" id="siswaMaxBorrow" min="1" max="10" step="1" required>
                                 </div>
                             </div>
                         </div>
@@ -231,8 +231,8 @@
                             <div class="col-md-6">
                                 <div class="mb-3" id="siswaTrustScoreSection" style="display:none;">
                                     <label for="siswaTrustScore" class="form-label required">Trust Score</label>
-                                    <input type="number" name="trust_score" class="form-control" id="siswaTrustScore" min="0" max="100" step="0.1" placeholder="0-100">
-                                    <small class="text-muted">Nilai kepercayaan siswa (0-100)</small>
+                                    <input type="number" name="trust_score" class="form-control" id="siswaTrustScore" min="0" max="200" step="0.1" placeholder="0-200">
+                                    <small class="text-muted">Nilai kepercayaan siswa (0-200)</small>
                                 </div>
                             </div>
                             <div class="col-md-6" id="siswaUidColumnWrapper">
@@ -241,7 +241,7 @@
                                         <i class="bi bi-upc-scan"></i> UID Kartu RFID
                                     </label>
                                     <input type="text" class="form-control" id="siswaUid"
-                                           name="uid" placeholder="Scan atau ketik UID kartu"
+                                           name="uid" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" title="UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." placeholder="Scan atau ketik UID kartu"
                                            autocomplete="off">
                                     <small class="text-muted">Kosongkan jika belum memiliki kartu RFID</small>
                                 </div>
@@ -301,7 +301,7 @@
                                 <div class="mb-3">
                                     <label for="guruNip" class="form-label required">NIP</label>
                                     <input type="text" class="form-control" id="guruNip" 
-                                           name="nip" required>
+                                           name="nip" inputmode="numeric" pattern="[0-9]{7}" minlength="7" maxlength="7" title="NIP harus terdiri dari tepat 7 digit angka, tanpa huruf atau desimal." required>
                                 </div>
                             </div>
                             <div class="col-md-6">
@@ -336,7 +336,7 @@
                                         <i class="bi bi-upc-scan"></i> UID Kartu RFID
                                     </label>
                                     <input type="text" class="form-control" id="guruUid"
-                                           name="uid" placeholder="Scan atau ketik UID kartu"
+                                           name="uid" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" title="UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." placeholder="Scan atau ketik UID kartu"
                                            autocomplete="off">
                                     <small class="text-muted">Kosongkan jika belum memiliki kartu RFID</small>
                                 </div>
@@ -359,7 +359,8 @@
 // Global Variables
 let siswaList = [];
 let guruList = [];
-let classList = [];
+const classList = <?= json_encode($classes ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+const classNames = new Map(classList.map(cls => [String(cls.id), cls.nama_kelas]));
 let modalSiswa, modalGuru;
 let currentSiswaPage = 1;
 let currentGuruPage = 1;
@@ -374,7 +375,9 @@ document.addEventListener('DOMContentLoaded', function() {
     modalSiswa = new bootstrap.Modal(document.getElementById('modalSiswa'));
     modalGuru  = new bootstrap.Modal(document.getElementById('modalGuru'));
     
-    fetchClassData();
+    populateClassDropdown();
+    populateGuruClassDropdown();
+    setupAutocomplete();
     fetchSiswaData();
     fetchGuruData();
     
@@ -405,23 +408,6 @@ function showToast(message, type = 'success') {
 }
 
 // ================== FETCH DATA ==================
-function fetchClassData() {
-    fetch("<?= base_url("classes/list") ?>")
-        .then(response => response.json())
-        .then(data => {
-            if (data.success && Array.isArray(data.classes)) {
-                classList = data.classes;
-                populateClassDropdown();
-            } else {
-                showToast('Gagal memuat data kelas', 'error');
-            }
-        })
-        .catch(error => {
-            console.error('Error:', error);
-            showToast('Terjadi kesalahan saat memuat data kelas', 'error');
-        });
-}
-
 function populateClassDropdown() {
     const selectElement = document.getElementById('siswaKelas');
     selectElement.innerHTML = '<option value="">-- Pilih Kelas --</option>';
@@ -445,8 +431,7 @@ function populateGuruClassDropdown() {
 }
 
 function getClassNameById(classId) {
-    const cls = classList.find(c => c.id === classId);
-    return cls ? cls.nama_kelas : '-';
+    return classNames.get(String(classId)) || '-';
 }
 
 function sortSiswaTable(field) {
@@ -470,15 +455,17 @@ function sortSiswaTable(field) {
     renderSiswaTable(siswaList);
 }
 
+let siswaRequest;
 function fetchSiswaData() {
-    fetch("<?= base_url("user/list/murid") ?>")
+    if (siswaRequest) siswaRequest.abort();
+    siswaRequest = new AbortController();
+    fetch("<?= base_url("user/list/murid") ?>", { signal: siswaRequest.signal })
         .then(response => response.json())
         .then(data => {
             if (data.success && Array.isArray(data.users)) {
                 siswaList = data.users;
                 currentSiswaPage = 1;
                 renderSiswaTable(siswaList);
-                setupAutocomplete();
             } else {
                 showToast('Gagal memuat data siswa', 'error');
                 document.getElementById('tbodySiswa').innerHTML = 
@@ -486,20 +473,23 @@ function fetchSiswaData() {
             }
         })
         .catch(error => {
+            if (error.name === 'AbortError') return;
             console.error('Error:', error);
             showToast('Terjadi kesalahan saat memuat data siswa', 'error');
         });
 }
 
+let guruRequest;
 function fetchGuruData() {
-    fetch("<?= base_url("user/list/guru") ?>")
+    if (guruRequest) guruRequest.abort();
+    guruRequest = new AbortController();
+    fetch("<?= base_url("user/list/guru") ?>", { signal: guruRequest.signal })
         .then(response => response.json())
         .then(data => {
             if (data.success && Array.isArray(data.users)) {
                 guruList = data.users;
                 currentGuruPage = 1;
                 renderGuruTable(guruList);
-                setupAutocomplete();
             } else {
                 showToast('Gagal memuat data guru', 'error');
                 document.getElementById('tbodyGuru').innerHTML = 
@@ -507,6 +497,7 @@ function fetchGuruData() {
             }
         })
         .catch(error => {
+            if (error.name === 'AbortError') return;
             console.error('Error:', error);
             showToast('Terjadi kesalahan saat memuat data guru', 'error');
         });
@@ -906,6 +897,21 @@ function deleteGuru(id) {
     });
 }
 
+const pendingUserForms = new Set();
+async function submitUserForm(key, url, data) {
+    if (pendingUserForms.has(key)) return null;
+    pendingUserForms.add(key);
+    try {
+        const response = await fetch(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(data)
+        });
+        return await response.json();
+    } finally {
+        pendingUserForms.delete(key);
+    }
+}
+
 // submit handlers
 function handleSiswaSubmit(event) {
     event.preventDefault();
@@ -919,12 +925,36 @@ function handleSiswaSubmit(event) {
     const trustScore = document.getElementById('siswaTrustScore').value.trim();
     const isFreezed  = document.getElementById('isFreezed').checked ? 1 : 0;
     const uid        = document.getElementById('siswaUid').value.trim();
+    if (uid !== '' && !/^[0-9]{10}$/.test(uid)) {
+        showToast('UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.', 'warning');
+        document.getElementById('siswaUid').focus();
+        return;
+    }
     
+    if (!/^[0-9]{10}$/.test(nisn)) {
+        showToast('NISN harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.', 'warning');
+        document.getElementById('siswaNisn').focus();
+        return;
+    }
+
+    if (!/^(?:[1-9]|10)$/.test(maxBorrow)) {
+        showToast('Maksimal Peminjaman harus berupa bilangan bulat antara 1 dan 10, tanpa desimal.', 'warning');
+        document.getElementById('siswaMaxBorrow').focus();
+        return;
+    }
+
     if (!nisn || !nama || !classId || !maxBorrow) {
         showToast('Semua field wajib diisi!', 'warning');
         return;
     }
     
+    if (mode === 'edit' && trustScore !== '' &&
+        (!Number.isFinite(Number(trustScore)) || Number(trustScore) < 0 || Number(trustScore) > 200)) {
+        showToast('Trust Score harus berupa angka antara 0 dan 200.', 'warning');
+        document.getElementById('siswaTrustScore').focus();
+        return;
+    }
+
     const data = {
         nisn:        nisn,
         nama:        nama,
@@ -939,13 +969,9 @@ function handleSiswaSubmit(event) {
         ? "<?= base_url("user/add") ?>"
         : "<?= base_url("user/update") ?>/" + id;
     
-    fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(data)
-    })
-    .then(response => response.json())
+    submitUserForm('siswa', url, data)
     .then(result => {
+        if (!result) return;
         if (result.success) {
             modalSiswa.hide();
             showToast(result.message || (mode === 'add' ? 'Berhasil menambah siswa' : 'Berhasil mengubah siswa'));
@@ -970,7 +996,24 @@ function handleGuruSubmit(event) {
     const jabatan = document.getElementById('guruJabatan').value.trim();
     const classId = document.getElementById('guruKelas').value;
     const uid     = document.getElementById('guruUid').value.trim();
+    if (uid !== '' && !/^[0-9]{10}$/.test(uid)) {
+        showToast('UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.', 'warning');
+        document.getElementById('guruUid').focus();
+        return;
+    }
     
+    if (!/^[0-9]{7}$/.test(nip)) {
+        showToast('NIP harus terdiri dari tepat 7 digit angka, tanpa huruf atau desimal.', 'warning');
+        document.getElementById('guruNip').focus();
+        return;
+    }
+
+    if (!jabatan) {
+        showToast('Jabatan wajib diisi dan tidak boleh hanya berisi spasi.', 'warning');
+        document.getElementById('guruJabatan').focus();
+        return;
+    }
+
     if (!nip || !nama || !jabatan || !classId) {
         showToast('Semua field wajib diisi!', 'warning');
         return;
@@ -984,13 +1027,9 @@ function handleGuruSubmit(event) {
         ? "<?= base_url("user/add-guru") ?>"
         : "<?= base_url("user/update-guru") ?>/" + id;
     
-    fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(data)
-    })
-    .then(response => response.json())
+    submitUserForm('guru', url, data)
     .then(result => {
+        if (!result) return;
         if (result.success) {
             modalGuru.hide();
             showToast(result.message || (mode === 'add' ? 'Berhasil menambah guru' : 'Berhasil mengubah guru'));
