@@ -63,34 +63,4 @@ class WebsiteConfigHelper
 
         self::$config = config('Website');
     }
-
-    public static function getSiteName()
-    {
-        return self::getConfig()->siteName;
-    }
-
-    public static function getNavbarLogo()
-    {
-        return self::getConfig()->navbarLogo;
-    }
-
-    public static function getHomepageLogo()
-    {
-        return self::getConfig()->homepageLogo;
-    }
-
-    public static function getLoginBackgroundImage()
-    {
-        return self::getConfig()->loginBackgroundImage;
-    }
-
-    public static function getHomepageDecorativeImage()
-    {
-        return self::getConfig()->homepageDecorativeImage;
-    }
-
-    public static function getProfileImage()
-    {
-        return self::getConfig()->profileImage;
-    }
 }

@@ -131,10 +131,9 @@ class WebsiteManagementController extends Controller
             if ($file !== null && $file->getError() !== UPLOAD_ERR_NO_FILE) $uploads[$field] = $file;
         }
 
-        // Get the ID of the first record FIRST
+        // Read once and reuse the current record for the ID and old image paths.
         $config = $this->supabaseRequest('GET', $this->table, null, [
             'limit' => 1,
-            'select' => 'id'
         ]);
         
         if (!is_array($config) || !isset($config[0]) || !isset($config[0]['id'])) {
@@ -144,16 +143,16 @@ class WebsiteManagementController extends Controller
             ]);
         }
 
-        $id = $config[0]['id'];
+        $currentConfig = $config[0];
+        $id = $currentConfig['id'];
 
         // Handle image uploads
         $images = [];
 
         foreach ($uploads as $field => $file) {
             // Delete old file if exists
-            $fullConfig = $this->supabaseRequest('GET', $this->table, null, ['limit' => 1]);
-            if (is_array($fullConfig) && isset($fullConfig[0][$field]) && !empty($fullConfig[0][$field])) {
-                $oldFile = FCPATH . $fullConfig[0][$field];
+            if (!empty($currentConfig[$field])) {
+                $oldFile = FCPATH . $currentConfig[$field];
                 if (file_exists($oldFile)) {
                     unlink($oldFile);
                 }
