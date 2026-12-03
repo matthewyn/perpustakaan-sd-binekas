@@ -12,14 +12,12 @@ class UserController extends Controller
 
     private $supabaseUrl;
     private $supabaseKey;
-    private $table;
     private $cache;
 
     public function __construct()
     {
         $this->supabaseUrl = getenv("SUPABASE_URL");
         $this->supabaseKey = getenv("SUPABASE_SERVICE_ROLE_KEY") ?: getenv("SUPABASE_API_KEY");
-        $this->table = "users";
         $this->cache = \Config\Services::cache();
 
         log_message("info", "=== UserController Initialized ===");
@@ -74,6 +72,9 @@ class UserController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -87,6 +88,11 @@ class UserController extends Controller
 
         if ($httpCode >= 400) {
             $responseData = json_decode($response, true);
+            if (($responseData['code'] ?? null) === '23505' &&
+                (\App\Libraries\BookDatabaseError::conflict(['response' => $responseData])['field'] ?? null) === 'uid') {
+                return ['error' => 'UID conflict', 'message' => \App\Libraries\BookDatabaseError::message(['response' => $responseData])];
+            }
+
             log_message(
                 "error",
                 "Supabase HTTP Error " . $httpCode . ": " . $response
@@ -98,127 +104,50 @@ class UserController extends Controller
             ];
         }
 
-        return json_decode($response, true);
-    }
-
-    private function getNextUserId()
-    {
-        $result = $this->supabaseRequest(
-            "GET",
-            $this->table . "?select=id&order=id.desc&limit=1"
-        );
-
-        if (isset($result["error"]) || empty($result)) {
-            return 1;
-        }
-
-        return $result[0]["id"] + 1;
-    }
-
-    /**
-     * Count every borrowing transaction per user.
-     *
-     * users.num_borrows tracks active loans, so it cannot be used for the
-     * "Total Peminjaman" column. Fetch in pages to avoid Supabase's default
-     * maximum of 1,000 rows per response.
-     */
-    private function getTotalBorrowCounts()
-    {
-        $counts = [];
-        $limit = 1000;
-        $offset = 0;
-
-        do {
-            $transactions = $this->supabaseRequest(
-                "GET",
-                "transactions",
-                null,
-                [
-                    "type" => "eq.borrow",
-                    "select" => "user_id",
-                    "order" => "id.asc",
-                    "limit" => $limit,
-                    "offset" => $offset,
-                ]
-            );
-
-            if (isset($transactions["error"]) || !is_array($transactions)) {
-                return isset($transactions["error"])
-                    ? $transactions
-                    : ["error" => "Invalid transactions response"];
-            }
-
-            foreach ($transactions as $transaction) {
-                $userId = (string) ($transaction["user_id"] ?? "");
-                if ($userId === "") {
-                    continue;
-                }
-
-                $counts[$userId] = ($counts[$userId] ?? 0) + 1;
-            }
-
-            $rowCount = count($transactions);
-            $offset += $limit;
-        } while ($rowCount === $limit);
-
-        return $counts;
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
     }
 
     public function index()
     {
-        $classes = $this->supabaseRequest(
-            "GET",
-            "classes?order=nama_kelas.asc"
-        );
-
-        return view("user", [
-            "classes" => isset($classes["error"]) ? [] : $classes,
-        ]);
+        $reader = new \App\Libraries\ClassLoanData($this->cache,
+            fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+        return view('user', ['classes' => $reader->classes()]);
     }
 
-    public function list($role = null, $queryProjection = "")
+    public function list($role = null)
     {
-        $params = null;
-        if ($role && $role == "murid") {
-            if (!empty($queryProjection)) {
-                $params = $queryProjection;
-            } else {
-            $params = 'select=id,nama,nisn,uid,num_borrows,class_id,max_borrow,trust_score';
-            }
-        } else {
-            if (!empty($queryProjection)) {
-                $params = $queryProjection;
-            } else {
-                $params = 'select=id,nama,nip,jabatan,uid,class_id';
-            }
+        try {
+            $projection = $this->request->getGet('projection') ?? '';
+            if (!is_string($projection)) throw new \InvalidArgumentException('Kolom tidak valid');
+            $directory = new \App\Libraries\UserDirectory($this->cache,
+                fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+            return $this->response->setJSON(['success' => true, 'users' => $directory->users((string) $role, $projection)]);
+        } catch (\InvalidArgumentException $e) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'users' => [], 'message' => $e->getMessage()]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'users' => [], 'message' => 'Data pengguna gagal dimuat. Silakan coba lagi.']);
         }
-        
-        if ($role) {
-            $params .= '&role=eq.' . urlencode($role);
-        }
-        
-        $endpoint = 'users_view?' . $params . '&is_active=eq.true&order=id.desc';
-        $data = $this->supabaseRequest('GET', $endpoint);
-        if (is_array($data) && !isset($data["error"])) {
-            $data = array_map(fn($user) => $this->normalizeUserRow($user), $data);
+    }
 
-            if ($role === "murid") {
-                $borrowCounts = $this->getTotalBorrowCounts();
-                if (isset($borrowCounts["error"])) {
-                    $data = $borrowCounts;
-                } else {
-                    $data = array_map(function ($user) use ($borrowCounts) {
-                        $user["num_borrows"] =
-                            $borrowCounts[(string) $user["id"]] ?? 0;
-                        return $user;
-                    }, $data);
-                }
-            }
-        }
+    private function normalizeRequiredText($value): ?string
+    {
+        if (!is_string($value)) return null;
+        $text = preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $value);
+        return $text === null || $text === '' ? null : $text;
+    }
 
-        return $this->response->setJSON([
-            'success' => !isset($data['error']),
-            'users'   => $data ?? [],
+    private function isValidBorrowLimit($value): bool
+    {
+        return is_string($value) && preg_match('/\A(?:[1-9]|10)\z/', $value) === 1;
+    }
+
+    private function validateUid($uid, ?int $userId = null)
+    {
+        $error = \App\Libraries\UserUidValidator::validate($uid, $userId,
+            fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+        return $error === null ? null : $this->response->setStatusCode($error['status'])->setJSON([
+            'success' => false, 'message' => $error['message'], 'data' => null,
         ]);
     }
 
@@ -229,17 +158,23 @@ class UserController extends Controller
             "Add User - All POST: " . json_encode($this->request->getPost())
         );
 
-        $nama = $this->request->getPost("nama");
+        $nama = $this->normalizeRequiredText($this->request->getPost("nama"));
+        if ($nama === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Nama lengkap wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
         $nisn = $this->request->getPost("nisn");
         $classId = $this->request->getPost("class_id");
         $maxBorrow = $this->request->getPost("maxBorrow");
         $isFreezed = $this->request->getPost("isFreezed");
-        $uid = trim($this->request->getPost("uid") ?? "");
+        $uid = $this->request->getPost("uid");
 
         if (
             empty($nama) ||
             empty($nisn) ||
-            empty($maxBorrow) ||
             empty($classId)
         ) {
             return $this->response->setJSON([
@@ -250,19 +185,30 @@ class UserController extends Controller
             ]);
         }
 
-        if (!ctype_digit((string) $nisn) || !ctype_digit((string) $maxBorrow)) {
-            return $this->response->setJSON([
+        if (!\App\Libraries\StudentIdentifier::isValidNisn($nisn)) {
+            return $this->response->setStatusCode(422)->setJSON([
                 "success" => false,
-                "message" => "NISN dan Maksimal Peminjaman harus berupa angka.",
+                "message" => "NISN harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.",
                 "data" => null,
             ]);
         }
+
+        if (!$this->isValidBorrowLimit($maxBorrow)) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Maksimal Peminjaman harus berupa bilangan bulat antara 1 dan 10, tanpa desimal.",
+                "data" => null,
+            ]);
+        }
+
+        $uidError = $this->validateUid($uid);
+        if ($uidError !== null) return $uidError;
 
         $data = [
             "nama" => $nama,
             "max_borrow" => (int) $maxBorrow,
             "role" => "murid",
-            "uid" => $uid !== "" ? $uid : null,
+            "uid" => $uid === "" ? null : $uid,
             "trust_score" => 0.0,
             "is_freezed" => (int) $isFreezed,
             "password" => PasswordHelper::hashPassword($nisn),
@@ -280,19 +226,12 @@ class UserController extends Controller
             "Add User - Supabase Response: " . json_encode($result)
         );
 
-        $this->cache->delete('class_data_' . $classId);
-        $this->invalidateUserCache([
-            'class_id' => 'eq.' . $classId,
-            'role'     => 'eq.murid',
-            'select'   => 'id,nama',
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
 
         return $this->response->setJSON([
             "success" => !isset($result["error"]),
             "message" => isset($result["error"])
                 ? "Gagal menambahkan siswa: " .
-                    json_encode($result["details"] ?? $result["error"])
+                    ($result["message"] ?? json_encode($result["details"] ?? $result["error"]))
                 : "Berhasil menambahkan siswa",
             "data" => $result,
         ]);
@@ -308,35 +247,55 @@ class UserController extends Controller
                 json_encode($this->request->getPost())
         );
 
+        $nama = $this->normalizeRequiredText($this->request->getPost("nama"));
+        if ($nama === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Nama lengkap wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
+
         $classId = $this->request->getPost("class_id");
         $trustScore = $this->request->getPost("trust_score");
         $isFreezed = $this->request->getPost("isFreezed");
         $nisn = $this->request->getPost("nisn");
         $maxBorrow = $this->request->getPost("maxBorrow");
-        $uid = trim($this->request->getPost("uid") ?? "");
-        if (!ctype_digit((string) $nisn) || !ctype_digit((string) $maxBorrow)) {
-            return $this->response->setJSON([
+        $uid = $this->request->getPost("uid");
+        if (!\App\Libraries\StudentIdentifier::isValidNisn($nisn)) {
+            return $this->response->setStatusCode(422)->setJSON([
                 "success" => false,
-                "message" => "NISN dan Maksimal Peminjaman harus berupa angka.",
+                "message" => "NISN harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.",
+                "data" => null,
+            ]);
+        }
+
+        if (!$this->isValidBorrowLimit($maxBorrow)) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Maksimal Peminjaman harus berupa bilangan bulat antara 1 dan 10, tanpa desimal.",
                 "data" => null,
             ]);
         }
 
         if (
-            !empty($trustScore) &&
-            (!is_numeric($trustScore) || $trustScore < 0 || $trustScore > 100)
+            $trustScore !== null && $trustScore !== "" &&
+            (!is_numeric($trustScore) || !is_finite((float) $trustScore) || $trustScore < 0 || $trustScore > 200)
         ) {
-            return $this->response->setJSON([
+            return $this->response->setStatusCode(422)->setJSON([
                 "success" => false,
-                "message" => "Trust Score harus berupa angka antara 0 dan 100.",
+                "message" => "Trust Score harus berupa angka antara 0 dan 200.",
                 "data" => null,
             ]);
         }
 
+        $uidError = $this->validateUid($uid, (int) $id);
+        if ($uidError !== null) return $uidError;
+
         $data = [
-            "nama" => $this->request->getPost("nama"),
-            "uid" => $uid !== "" ? $uid : null,
-            "max_borrow" => (int) $this->request->getPost("maxBorrow"),
+            "nama" => $nama,
+            "uid" => $uid === "" ? null : $uid,
+            "max_borrow" => (int) $maxBorrow,
             "trust_score" => (float) $trustScore,
             "is_freezed" => (int) $isFreezed,
             "password" => PasswordHelper::hashPassword(
@@ -350,19 +309,12 @@ class UserController extends Controller
             "class_id" => (int) $classId,
         ]);
 
-        $this->cache->delete('class_data_' . $classId);
-        $this->invalidateUserCache([
-            'class_id' => 'eq.' . $classId,
-            'role'     => 'eq.murid',
-            'select'   => 'id,nama',
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
         log_message("info", "Update User Response: " . json_encode($result));
 
         return $this->response->setJSON([
             "success" => !isset($result["error"]),
             "message" => isset($result["error"])
-                ? "Gagal mengubah siswa"
+                ? ($result["message"] ?? "Gagal mengubah siswa")
                 : "Berhasil mengubah siswa",
             "data" => $result,
         ]);
@@ -388,10 +340,6 @@ class UserController extends Controller
             ]);
         }
 
-        if (!empty($result["archived_class_id"])) {
-            $this->cache->delete("class_data_" . $result["archived_class_id"]);
-        }
-        $this->invalidateUserCache([]);
 
         return $this->response->setJSON([
             "success" => true,
@@ -430,7 +378,6 @@ class UserController extends Controller
             ]);
         }
 
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
 
         return $this->response->setJSON([
             "success" => true,
@@ -442,6 +389,11 @@ class UserController extends Controller
         ]);
     }
 
+    private function isValidNip($value): bool
+    {
+        return is_string($value) && preg_match('/\A[0-9]{7}\z/', $value) === 1;
+    }
+
     public function addGuru()
     {
         log_message(
@@ -449,10 +401,32 @@ class UserController extends Controller
             "Add Guru POST Data: " . json_encode($this->request->getPost())
         );
 
-        $nama = $this->request->getPost("namaGuru");
+        $nama = $this->normalizeRequiredText($this->request->getPost("namaGuru"));
+        if ($nama === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Nama lengkap wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
         $nip = $this->request->getPost("nip");
-        $jabatan = $this->request->getPost("jabatan");
-        $uid = trim($this->request->getPost("uid") ?? "");
+        if (!$this->isValidNip($nip)) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "NIP harus terdiri dari tepat 7 digit angka, tanpa huruf atau desimal.",
+                "data" => null,
+            ]);
+        }
+
+        $jabatan = $this->normalizeRequiredText($this->request->getPost("jabatan"));
+        if ($jabatan === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Jabatan wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
+        $uid = $this->request->getPost("uid");
         $classId = $this->request->getPost("class_id");
 
         if (empty($nama) || empty($nip) || empty($jabatan) || empty($classId)) {
@@ -464,18 +438,14 @@ class UserController extends Controller
             ]);
         }
 
-        if (!ctype_digit((string) $nip)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "NIP harus berupa angka.",
-                "data" => null,
-            ]);
-        }
+
+        $uidError = $this->validateUid($uid);
+        if ($uidError !== null) return $uidError;
 
         $data = [
             "nama" => $nama,
             "role" => "guru",
-            "uid" => $uid !== "" ? $uid : null,
+            "uid" => $uid === "" ? null : $uid,
             "password" => PasswordHelper::hashPassword($nip),
         ];
 
@@ -490,7 +460,7 @@ class UserController extends Controller
         return $this->response->setJSON([
             "success" => !isset($result["error"]),
             "message" => isset($result["error"])
-                ? "Gagal menambahkan guru"
+                ? ($result["message"] ?? "Gagal menambahkan guru")
                 : "Berhasil menambahkan guru",
             "data" => $result,
         ]);
@@ -506,11 +476,33 @@ class UserController extends Controller
                 json_encode($this->request->getPost())
         );
 
-        $namaUbah = $this->request->getPost("namaGuruUbah");
+        $namaUbah = $this->normalizeRequiredText($this->request->getPost("namaGuruUbah"));
+        if ($namaUbah === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Nama lengkap wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
         $nipUbah = $this->request->getPost("nipUbah");
-        $jabatanUbah = $this->request->getPost("jabatanUbah");
+        if (!$this->isValidNip($nipUbah)) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "NIP harus terdiri dari tepat 7 digit angka, tanpa huruf atau desimal.",
+                "data" => null,
+            ]);
+        }
+
+        $jabatanUbah = $this->normalizeRequiredText($this->request->getPost("jabatanUbah"));
+        if ($jabatanUbah === null) {
+            return $this->response->setStatusCode(422)->setJSON([
+                "success" => false,
+                "message" => "Jabatan wajib diisi dan tidak boleh hanya berisi spasi.",
+                "data" => null,
+            ]);
+        }
         $classIdUbah = $this->request->getPost("classIdUbah");
-        $uid = trim($this->request->getPost("uid") ?? "");
+        $uid = $this->request->getPost("uid");
 
         if (empty($namaUbah) || empty($nipUbah) || empty($jabatanUbah)) {
             return $this->response->setJSON([
@@ -521,20 +513,20 @@ class UserController extends Controller
             ]);
         }
 
-        if (
-            !ctype_digit((string) $nipUbah) ||
-            !ctype_digit((string) $classIdUbah)
-        ) {
+        if (!ctype_digit((string) $classIdUbah)) {
             return $this->response->setJSON([
                 "success" => false,
-                "message" => "NIP dan ID Kelas harus berupa angka.",
+                "message" => "ID Kelas harus berupa angka.",
                 "data" => null,
             ]);
         }
 
+        $uidError = $this->validateUid($uid, (int) $id);
+        if ($uidError !== null) return $uidError;
+
         $data = [
             "nama" => $namaUbah,
-            "uid" => $uid !== "" ? $uid : null,
+            "uid" => $uid === "" ? null : $uid,
             "password" => PasswordHelper::hashPassword($nipUbah),
             "updated_at" => date("Y-m-d H:i:s"),
         ];
@@ -550,7 +542,7 @@ class UserController extends Controller
         return $this->response->setJSON([
             "success" => !isset($result["error"]),
             "message" => isset($result["error"])
-                ? "Gagal mengubah guru"
+                ? ($result["message"] ?? "Gagal mengubah guru")
                 : "Berhasil mengubah guru",
             "data" => $result,
         ]);

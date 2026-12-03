@@ -224,286 +224,196 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
-    const addModal = new bootstrap.Modal(document.getElementById('addKelasModal'));
-    const editModal = new bootstrap.Modal(document.getElementById('editKelasModal'));
-    const detailModal = new bootstrap.Modal(document.getElementById('detailKelasModal'));
-    const deleteStudentsClassModal = new bootstrap.Modal(document.getElementById('deleteStudentsClassModal'));
+    const addModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('addKelasModal'));
+    const editModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('editKelasModal'));
+    const detailModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('detailKelasModal'));
+    const deleteStudentsClassModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('deleteStudentsClassModal'));
     let currentClassId = null;
+    let memberRequest = null;
+    const pendingActions = new Set();
+
+    async function requestJson(url, options = {}) {
+        const response = await fetch(url, options);
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.success) {
+            throw new Error(data?.message || 'Permintaan gagal. Silakan coba lagi.');
+        }
+        return data;
+    }
+
+    async function mutate(key, url, body, button, onSuccess) {
+        if (pendingActions.has(key)) return;
+        pendingActions.add(key);
+        if (button) button.disabled = true;
+        let succeeded = false;
+        try {
+            const data = await requestJson(url, { method: 'POST', body });
+            succeeded = true;
+            onSuccess?.();
+            showToast(data.message || 'Perubahan berhasil disimpan', 'success');
+            setTimeout(() => location.reload(), 1500);
+        } catch (error) {
+            showToast(error.message, 'error');
+        } finally {
+            if (!succeeded) {
+                pendingActions.delete(key);
+                if (button) button.disabled = false;
+            }
+        }
+    }
 
     document.getElementById('btnTambahKelas').addEventListener('click', () => {
         document.getElementById('kelasForm').reset();
         addModal.show();
     });
-
     document.getElementById('btnHapusSiswaKelas6').addEventListener('click', () => {
         document.getElementById('deleteStudentsClassForm').reset();
         deleteStudentsClassModal.show();
     });
-
     document.getElementById('deleteStudentsClassForm').addEventListener('submit', function(e) {
         e.preventDefault();
-
         const select = document.getElementById('deleteStudentsClassId');
         const className = select.options[select.selectedIndex]?.textContent.trim() || 'kelas ini';
-        if (!select.value) return;
-        if (!confirm(`Yakin ingin menghapus seluruh data siswa dari ${className}?`)) return;
-
-        fetch("<?= base_url("classes/delete-students") ?>", {
-            method: 'POST',
-            body: new FormData(this)
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                deleteStudentsClassModal.hide();
-                showToast(data.message || 'Siswa kelas berhasil dihapus', 'success');
-                setTimeout(() => location.reload(), 1500);
-            } else {
-                showToast(data.message || 'Gagal menghapus siswa kelas', 'error');
-            }
-        })
-        .catch(() => showToast('Terjadi kesalahan', 'error'));
+        if (!select.value || !confirm(`Yakin ingin menghapus seluruh data siswa dari ${className}?`)) return;
+        mutate('delete-students', "<?= base_url('classes/delete-students') ?>", new FormData(this), this.querySelector('[type="submit"]'), () => deleteStudentsClassModal.hide());
     });
-
-    document.getElementById('btnResetKelas').addEventListener('click', () => {
+    document.getElementById('btnResetKelas').addEventListener('click', function() {
         if (!confirm('Yakin ingin melepas seluruh siswa dari kelasnya?')) return;
-
-        fetch("<?= base_url("classes/reset-students") ?>", {
-            method: 'POST'
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                showToast(data.message || 'Reset kelas berhasil', 'success');
-                setTimeout(() => location.reload(), 1500);
-            } else {
-                showToast(data.message || 'Gagal mereset kelas', 'error');
-            }
-        })
-        .catch(() => showToast('Terjadi kesalahan', 'error'));
+        mutate('reset', "<?= base_url('classes/reset-students') ?>", undefined, this);
     });
-
     document.getElementById('kelasForm').addEventListener('submit', function(e) {
         e.preventDefault();
         const formData = new FormData(this);
-        
-        fetch("<?= base_url("classes/add") ?>", {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                addModal.hide();
-                showToast(data.message || 'Kelas berhasil ditambahkan', 'success');
-                setTimeout(() => location.reload(), 1500);
+        const name = String(formData.get('nama_kelas') || '').trim();
+        if (!name) {
+            showToast('Nama kelas wajib diisi dan tidak boleh hanya berisi spasi.', 'error');
+            document.getElementById('namaKelas').focus();
+            return;
+        }
+        formData.set('nama_kelas', name);
+        mutate('add', "<?= base_url('classes/add') ?>", formData, this.querySelector('[type="submit"]'), () => addModal.hide());
+    });
+
+    async function loadMembers(classId, forEdit) {
+        if (memberRequest) memberRequest.abort();
+        const request = new AbortController();
+        memberRequest = request;
+        try {
+            const suffix = forEdit ? '?include_available=1' : '';
+            const data = await requestJson("<?= base_url('classes/getClassMembers') ?>/" + encodeURIComponent(classId) + suffix, { signal: request.signal });
+            if (memberRequest !== request || request.signal.aborted) return;
+            if (forEdit) {
+                currentClassId = classId;
+                document.getElementById('editKelasId').value = classId;
+                document.getElementById('editNamaKelas').value = data.class.nama_kelas;
+                document.getElementById('searchAvailableStudents').value = '';
+                document.getElementById('searchAssignedStudents').value = '';
+                renderStudentBox('availableStudents', data.available_students || [], false);
+                renderStudentBox('assignedStudents', data.students || [], true);
+                editModal.show();
             } else {
-                showToast(data.message || 'Gagal menambahkan kelas', 'error');
+                document.getElementById('detailNamaKelas').textContent = data.class.nama_kelas;
+                document.getElementById('detailStudentCount').textContent = data.students.length;
+                const list = document.getElementById('detailStudentsList');
+                list.replaceChildren();
+                for (const student of data.students) {
+                    const item = document.createElement('div');
+                    item.className = 'list-group-item';
+                    item.textContent = `${student.nama} (${student.nisn})`;
+                    list.appendChild(item);
+                }
+                if (!data.students.length) list.innerHTML = '<div class="text-muted">Tidak ada siswa</div>';
+                detailModal.show();
             }
-        })
-        .catch(err => showToast('Terjadi kesalahan', 'error'));
-    });
-
-    document.querySelectorAll('.btn-edit-class').forEach(btn => {
-        btn.addEventListener('click', function() {
-            const row = this.closest('tr');
-            currentClassId = row.dataset.classId;
-            
-            fetch(`<?= base_url(
-                "classes/getClassMembers"
-            ) ?>/${currentClassId}`)
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) {
-                        document.getElementById('editKelasId').value = currentClassId;
-                        document.getElementById('editNamaKelas').value = data.class.nama_kelas;
-                        
-                        loadStudentsForEdit(data.students);
-                        
-                        editModal.show();
-                    }
-                });
-        });
-    });
-
-    function loadStudentsForEdit(assignedStudents) {
-        fetch("<?= base_url("classes/getUnassignedStudents") ?>")
-            .then(r => r.json())
-            .then(data => {
-                const available = data.students || [];
-                renderStudentBoxes(available, assignedStudents);
-            });
-    }
-
-    function renderStudentBoxes(available, assigned) {
-        const availableBox = document.getElementById('availableStudents');
-        const assignedBox = document.getElementById('assignedStudents');
-        
-        availableBox.innerHTML = available.map(s => `
-            <div class="selection-item">
-                <input type="checkbox" value="${s.id}" class="student-checkbox-available">
-                <span>${s.nama} (${s.nisn})</span>
-            </div>
-        `).join('') || '<div class="text-muted">Tidak ada siswa tersedia</div>';
-        
-        assignedBox.innerHTML = assigned.map(s => `
-            <div class="selection-item">
-                <input type="checkbox" value="${s.id}" class="student-checkbox-assigned" checked>
-                <span>${s.nama} (${s.nisn})</span>
-            </div>
-        `).join('') || '<div class="text-muted">Belum ada siswa</div>';
-        
-        attachStudentListeners();
-    }
-
-    function attachStudentListeners() {
-        document.querySelectorAll('.student-checkbox-available').forEach(cb => {
-            cb.onchange = function() {
-                if (this.checked) moveToAssigned(this, 'student');
-            };
-        });
-
-        document.querySelectorAll('.student-checkbox-assigned').forEach(cb => {
-            cb.onchange = function() {
-                if (!this.checked) moveToAvailable(this, 'student');
-            };
-        });
-    }
-
-    function moveToAssigned(checkbox, type) {
-        const item = checkbox.closest('.selection-item');
-        const target = document.getElementById('assignedStudents');
-
-        const clone = item.cloneNode(true);
-        const input = clone.querySelector('input[type="checkbox"]');
-        if (input) {
-            input.className = 'student-checkbox-assigned';
-            input.checked = true;
+        } catch (error) {
+            if (error.name !== 'AbortError' && memberRequest === request) showToast(error.message, 'error');
         }
-
-        if (target.querySelector('.text-muted')) target.innerHTML = '';
-
-        item.remove();
-        target.appendChild(clone);
-
-        attachStudentListeners();
     }
 
-    function moveToAvailable(checkbox, type) {
-        const item = checkbox.closest('.selection-item');
-        const target = document.getElementById('availableStudents');
-
-        const clone = item.cloneNode(true);
-        const input = clone.querySelector('input[type="checkbox"]');
-        if (input) {
-            input.className = 'student-checkbox-available';
-            input.checked = false;
+    function renderStudentBox(boxId, students, assigned) {
+        const box = document.getElementById(boxId);
+        const fragment = document.createDocumentFragment();
+        for (const student of students) {
+            const item = document.createElement('div');
+            item.className = 'selection-item';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = student.id;
+            input.className = assigned ? 'student-checkbox-assigned' : 'student-checkbox-available';
+            input.checked = assigned;
+            const label = document.createElement('span');
+            label.textContent = `${student.nama} (${student.nisn})`;
+            item.append(input, label);
+            fragment.appendChild(item);
         }
+        box.replaceChildren(fragment);
+        ensureEmptyMessage(box, assigned);
+    }
 
-        if (target.querySelector('.text-muted')) target.innerHTML = '';
+    function ensureEmptyMessage(box, assigned) {
+        if (!box.querySelector('.selection-item')) {
+            box.innerHTML = `<div class="text-muted">${assigned ? 'Belum ada siswa' : 'Tidak ada siswa tersedia'}</div>`;
+        }
+    }
 
-        item.remove();
-        target.appendChild(clone);
+    for (const assigned of [false, true]) {
+        const box = document.getElementById(assigned ? 'assignedStudents' : 'availableStudents');
+        box.addEventListener('change', function(event) {
+            const input = event.target;
+            if (!input.matches('input[type="checkbox"]')) return;
+            const target = document.getElementById(input.checked ? 'assignedStudents' : 'availableStudents');
+            target.querySelector('.text-muted')?.remove();
+            input.className = input.checked ? 'student-checkbox-assigned' : 'student-checkbox-available';
+            const item = input.closest('.selection-item');
+            target.appendChild(item);
+            ensureEmptyMessage(box, assigned);
+            filterStudentBox(target);
+        });
+        document.getElementById(assigned ? 'searchAssignedStudents' : 'searchAvailableStudents').addEventListener('input', () => filterStudentBox(box));
+    }
 
-        attachStudentListeners();
+    function filterStudentBox(box) {
+        const input = document.getElementById(box.id === 'assignedStudents' ? 'searchAssignedStudents' : 'searchAvailableStudents');
+        const query = input.value.toLowerCase();
+        box.querySelectorAll('.selection-item').forEach(item => {
+            item.style.display = item.textContent.toLowerCase().includes(query) ? '' : 'none';
+        });
     }
 
     document.getElementById('editKelasForm').addEventListener('submit', function(e) {
         e.preventDefault();
-        
-        const studentIds = Array.from(document.querySelectorAll('.student-checkbox-assigned:checked')).map(cb => cb.value);
-        
+        if (!currentClassId) return;
+        const name = document.getElementById('editNamaKelas').value.trim();
+        if (!name) { showToast('Nama kelas harus diisi', 'error'); return; }
+        const studentIds = Array.from(document.querySelectorAll('.student-checkbox-assigned:checked'), cb => cb.value);
         const formData = new FormData();
-        formData.append('nama_kelas', document.getElementById('editNamaKelas').value);
-        formData.append('student_ids', JSON.stringify(studentIds));
-        
-        fetch(`<?= base_url("classes/update") ?>/${currentClassId}`, {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                editModal.hide();
-                showToast(data.message || 'Kelas berhasil diupdate', 'success');
-                setTimeout(() => location.reload(), 1500);
-            } else {
-                showToast(data.message || 'Gagal mengupdate kelas', 'error');
-            }
-        });
+        formData.set('nama_kelas', name);
+        formData.set('student_ids', JSON.stringify(studentIds));
+        mutate('edit', "<?= base_url('classes/update') ?>/" + encodeURIComponent(currentClassId), formData, this.querySelector('[type="submit"]'), () => editModal.hide());
     });
 
-    document.querySelectorAll('.btn-view-class').forEach(btn => {
-        btn.addEventListener('click', function() {
-            const classId = this.closest('tr').dataset.classId;
-            
-            fetch(`<?= base_url("classes/getClassMembers") ?>/${classId}`)
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) {
-                        document.getElementById('detailNamaKelas').textContent = data.class.nama_kelas;
-                        document.getElementById('detailStudentCount').textContent = data.students.length;
-                        
-                        document.getElementById('detailStudentsList').innerHTML = data.students.map(s => 
-                            `<div class="list-group-item">${s.nama} (${s.nisn})</div>`
-                        ).join('') || '<div class="text-muted">Tidak ada siswa</div>';
-                        
-                        detailModal.show();
-                    }
-                });
-        });
+    document.getElementById('kelasTableBody').addEventListener('click', function(event) {
+        const button = event.target.closest('button');
+        const row = button?.closest('tr[data-class-id]');
+        if (!row) return;
+        const id = row.dataset.classId;
+        if (button.matches('.btn-edit-class')) loadMembers(id, true);
+        else if (button.matches('.btn-view-class')) loadMembers(id, false);
+        else if (button.matches('.btn-delete-class') && confirm('Yakin ingin menghapus kelas ini?')) {
+            mutate('delete-' + id, "<?= base_url('classes/delete') ?>/" + encodeURIComponent(id), undefined, button);
+        }
     });
-
-    document.querySelectorAll('.btn-delete-class').forEach(btn => {
-        btn.addEventListener('click', function() {
-            if (!confirm('Yakin ingin menghapus kelas ini?')) return;
-            
-            const classId = this.closest('tr').dataset.classId;
-            
-            fetch(`<?= base_url(
-                "classes/delete"
-            ) ?>/${classId}`, { method: 'POST' })
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) {
-                        showToast(data.message || 'Kelas berhasil dihapus', 'success');
-                        setTimeout(() => location.reload(), 1500);
-                    } else {
-                        showToast(data.message || 'Gagal menghapus kelas', 'error');
-                    }
-                });
-        });
-    });
-
-    ['Students'].forEach(type => {
-        ['Available', 'Assigned'].forEach(status => {
-            const searchId = `search${status}${type}`;
-            const boxId = `${status.toLowerCase()}${type}`;
-            
-            document.getElementById(searchId)?.addEventListener('input', function() {
-                const query = this.value.toLowerCase();
-                document.querySelectorAll(`#${boxId} .selection-item`).forEach(item => {
-                    const text = item.textContent.toLowerCase();
-                    item.style.display = text.includes(query) ? '' : 'none';
-                });
-            });
-        });
-    });
-
-    document.getElementById('searchKelas').addEventListener('input', function() {
-        const query = this.value.toLowerCase();
-        document.querySelectorAll('#kelasTableBody tr').forEach(row => {
-            const text = row.textContent.toLowerCase();
-            row.style.display = text.includes(query) ? '' : 'none';
-        });
-    });
+    const classRows = Array.from(document.querySelectorAll('#kelasTableBody tr'), row => ({ row, text: row.textContent.toLowerCase() }));
+    const search = document.getElementById('searchKelas');
+    function filterClasses() {
+        const query = search.value.toLowerCase();
+        classRows.forEach(({row, text}) => { row.style.display = text.includes(query) ? '' : 'none'; });
+    }
+    search.addEventListener('input', filterClasses);
+    search.nextElementSibling.addEventListener('click', filterClasses);
 });
 </script>
 
-<?php if (session()->getFlashdata("message")): ?>
-<script>
-    showToast("<?= esc(session()->getFlashdata("message"), "js") ?>");
-</script>
-<?php endif; ?>
+
 
 <?= $this->endSection() ?>

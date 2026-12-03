@@ -11,11 +11,10 @@ ini_set("memory_limit", "512M");
 class BookManagementController extends Controller
 {
     use BookTrait;
+    use \App\Traits\BookInputValidation;
 
     private $supabaseUrl;
     private $supabaseKey;
-    private $cloudinaryName = "dqx1ofl8j";
-    private $cloudinaryPreset = "ml_default";
     private $cache;
 
     public function __construct()
@@ -66,6 +65,9 @@ class BookManagementController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -82,116 +84,27 @@ class BookManagementController extends Controller
             ];
         }
 
-        return json_decode($response, true);
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
     }
 
-    private function uploadToCloudinary($fileSource)
+    private function managementData(): \App\Libraries\BookManagementData
     {
-        try {
-            // Verify file exists
-            if (!file_exists($fileSource)) {
-                throw new \Exception("File does not exist: " . $fileSource);
-            }
+        return new \App\Libraries\BookManagementData($this->cache,
+            fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+    }
 
-            $ch = curl_init();
-
-            $timestamp = time();
-            $randomStr = substr(
-                str_shuffle("0123456789abcdefghijklmnopqrstuvwxyz"),
-                0,
-                7
-            );
-            $filename = "book_" . $timestamp . "_" . $randomStr;
-
-            // Use CURLFile for proper multipart/form-data encoding
-            $postData = [
-                "file" => new \CURLFile($fileSource),
-                "upload_preset" => $this->cloudinaryPreset,
-                "public_id" => $filename,
-                "folder" => "books",
-            ];
-
-            curl_setopt_array($ch, [
-                CURLOPT_URL =>
-                    "https://api.cloudinary.com/v1_1/" .
-                    $this->cloudinaryName .
-                    "/image/upload",
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => $postData,
-                CURLOPT_TIMEOUT => 60,
-                CURLOPT_SSL_VERIFYPEER => true,
-            ]);
-
-            log_message("info", "Uploading file to Cloudinary: " . $fileSource);
-
-            $response = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $error = curl_error($ch);
-            curl_close($ch);
-
-            log_message("info", "Cloudinary response code: " . $httpCode);
-            log_message(
-                "info",
-                "Cloudinary response: " . substr($response, 0, 500)
-            );
-
-            if ($error) {
-                log_message(
-                    "error",
-                    "cURL Error uploading to Cloudinary: " . $error
-                );
-                throw new \Exception("Cloudinary upload error: " . $error);
-            }
-
-            if ($httpCode >= 400) {
-                log_message(
-                    "error",
-                    "Cloudinary HTTP Error " . $httpCode . ": " . $response
-                );
-                throw new \Exception(
-                    "Cloudinary HTTP Error " .
-                        $httpCode .
-                        ": " .
-                        substr($response, 0, 200)
-                );
-            }
-
-            $data = json_decode($response, true);
-
-            if (!isset($data["secure_url"])) {
-                log_message(
-                    "error",
-                    "Cloudinary response missing secure_url: " . $response
-                );
-                throw new \Exception(
-                    "Invalid Cloudinary response: " . $response
-                );
-            }
-
-            log_message(
-                "info",
-                "Cloudinary upload successful: " . $data["secure_url"]
-            );
-            return $data["secure_url"];
-        } catch (\Exception $e) {
-            log_message(
-                "error",
-                "Exception in uploadToCloudinary: " . $e->getMessage()
-            );
-            throw $e;
-        }
+    private function managementBooks(): array
+    {
+        return $this->normalizeBookRows($this->managementData()->books());
     }
 
     public function index()
     {
-        $books = $this->fetchAllBooks([
-            "order" => "created_at.desc",
-        ]);
+        $books = $this->managementBooks();
 
         return view("management_buku", [
             "books" => $books,
-            "genres" => $this->getAllGenres(),
         ]);
     }
 
@@ -199,9 +112,7 @@ class BookManagementController extends Controller
     public function exportCsv()
     {
         // Fetch ALL books using pagination loop
-        $books = $this->fetchAllBooks([
-            "order" => "created_at.desc",
-        ]);
+        $books = $this->managementBooks();
 
         if (empty($books)) {
             return $this->response
@@ -275,36 +186,97 @@ class BookManagementController extends Controller
     {
         try {
             $json = $this->request->getJSON(true);
-            if (!$json) {
+            if (!filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                return $this->response->setStatusCode(400)->setJSON(['success' => false, 'message' => 'ID buku tidak valid']);
+            }
+            if (!is_array($json) || $json === []) {
                 return $this->response->setStatusCode(400)->setJSON([
                     "success" => false,
                     "message" => "No data received",
                 ]);
             }
 
-            if (
-                empty($json["code"]) ||
-                empty($json["title"]) ||
-                empty($json["author"]) ||
-                empty($json["genre"])
-            ) {
-                return $this->response->setStatusCode(400)->setJSON([
-                    "success" => false,
-                    "message" =>
-                        "Kode buku, judul, penulis, dan genre harus diisi",
+            $json['code'] = \App\Libraries\BookCodeValidator::normalize($json['code'] ?? null);
+            if ($json['code'] === null) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'Kode wajib diisi dan tidak boleh hanya berisi spasi.',
                 ]);
             }
 
-            if (empty($json["quantity"]) || $json["quantity"] < 1) {
+            foreach (['title' => 'Judul', 'author' => 'Penulis'] as $field => $label) {
+                $value = $json[$field] ?? null;
+                $json[$field] = $this->normalizeRequiredBookText($value);
+                if ($json[$field] === null || $json[$field] === '') {
+                    return $this->response->setStatusCode(422)->setJSON([
+                        'success' => false,
+                        'message' => $label . ' wajib diisi dan tidak boleh hanya berisi spasi.',
+                    ]);
+                }
+            }
+
+            if (empty($json["genre"])) {
                 return $this->response->setStatusCode(400)->setJSON([
                     "success" => false,
-                    "message" => "Quantity harus minimal 1",
+                    "message" =>
+                        "Genre harus diisi",
+                ]);
+            }
+
+            if (!$this->isPositiveInteger($json['quantity'] ?? null)) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    "success" => false,
+                    "message" => "Quantity harus berupa bilangan bulat minimal 1, tanpa desimal.",
+                ]);
+            }
+
+            if (array_key_exists('ddcNumber', $json)) {
+                if (is_string($json['ddcNumber'])) $json['ddcNumber'] = trim($json['ddcNumber']);
+                if (!$this->isValidDdcNumber($json['ddcNumber'])) {
+                    return $this->response->setStatusCode(422)->setJSON([
+                        'success' => false,
+                        'message' => 'DDC Number hanya boleh berisi angka dengan titik desimal opsional (contoh: 398.2), tanpa huruf.',
+                    ]);
+                }
+            }
+
+            $year = $json['year'] ?? date('Y');
+            if (!$this->isPositiveInteger($year)) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false,
+                    'message' => 'Tahun harus berupa bilangan bulat lebih dari 0, tanpa huruf atau desimal.',
+                ]);
+            }
+
+            if (array_key_exists('image', $json)) {
+                if (is_string($json['image'])) $json['image'] = trim($json['image']);
+                if (!$this->isValidImageLink($json['image'])) {
+                    return $this->response->setStatusCode(422)->setJSON([
+                        'success' => false, 'message' => 'URL gambar harus diawali dengan https:// atau dikosongkan.',
+                    ]);
+                }
+            }
+
+            $uidError = \App\Libraries\BookUidValidator::validate($json['uid'] ?? null, (int) $id,
+                fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+            if ($uidError !== null) {
+                return $this->response->setStatusCode($uidError['status'])->setJSON([
+                    'success' => false, 'message' => $uidError['message'],
+                ]);
+            }
+            $json['uid'] = \App\Libraries\BookUidValidator::normalize($json['uid']);
+
+            $codeError = \App\Libraries\BookCodeValidator::validate($json['code'], (int) $id,
+                fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+            if ($codeError !== null) {
+                return $this->response->setStatusCode($codeError['status'])->setJSON([
+                    'success' => false, 'message' => $codeError['message'],
                 ]);
             }
 
             $books = $this->supabaseRequest("GET", "books_view", null, [
                 "id" => "eq." . $id,
                 "is_test_data" => "eq.false",
+                "select" => "id,image,notes,ddc_number,shelf_position,is_in_class",
                 "limit" => 1,
             ]);
 
@@ -316,56 +288,29 @@ class BookManagementController extends Controller
             }
 
             $book = $books[0];
-            $imageName = $book["image"] ?? "";
-
-            if (!empty($json["imageBase64"])) {
-                try {
-                    $imageData = base64_decode(
-                        preg_replace(
-                            "#^data:image/\w+;base64,#i",
-                            "",
-                            $json["imageBase64"]
-                        )
-                    );
-                    $tempPath =
-                        FCPATH . "writable/uploads/temp_" . uniqid() . ".jpg";
-
-                    if (!is_dir(dirname($tempPath))) {
-                        mkdir(dirname($tempPath), 0755, true);
-                    }
-
-                    file_put_contents($tempPath, $imageData);
-
-                    $imageName = $this->uploadToCloudinary($tempPath);
-
-                    if (file_exists($tempPath)) {
-                        unlink($tempPath);
-                    }
-                } catch (\Exception $e) {
-                    log_message(
-                        "error",
-                        "Image upload failed: " . $e->getMessage()
-                    );
-                }
-            }
+            $imageName = isset($json['image']) && is_string($json['image']) ? trim($json['image']) : ($book['image'] ?? '');
 
             $updateData = [
-                "uid" => $json["uid"] ?? [],
-                "quantity" => max(1, (int) $json["quantity"]),
+                "ddc_number" => $json['ddcNumber'] ?? $book['ddc_number'] ?? '',
+                "shelf_position" => $json['shelf_position'] ?? $book['shelf_position'] ?? '',
+                "is_in_class" => $book['is_in_class'] ?? false,
+                "quantity" => (int) $json["quantity"],
                 "code" => $json["code"],
                 "title" => $json["title"],
                 "author" => $json["author"],
-                "publisher" => $json["publisher"],
-                "year" => (int) ($json["year"] ?? date("Y")),
+                "publisher" => $json["publisher"] ?? "",
+                "year" => (int) $year,
                 "genre" => $json["genre"],
-                "illustrator" => $json["illustrator"],
-                "series" => $json["series"],
-                "notes" => $json["notes"] ?? "",
-                "synopsis" => $json["synopsis"],
-                "is_one_day_book" => (bool) $json["is_one_day_book"],
+                "illustrator" => $json["illustrator"] ?? "",
+                "series" => $json["series"] ?? "",
+                "notes" => $json["notes"] ?? $book["notes"] ?? "",
+                "synopsis" => $json["synopsis"] ?? "",
+                "is_one_day_book" => (bool) ($json["is_one_day_book"] ?? false),
                 "image" => $imageName,
-                "isbn" => $json["isbn"],
+                "isbn" => $json["isbn"] ?? "",
             ];
+
+            $updateData['uid'] = $json['uid'];
 
             $result = $this->updateNormalizedBook((int) $id, $updateData);
 
@@ -374,18 +319,13 @@ class BookManagementController extends Controller
                     "error",
                     "Failed to update book: " . print_r($result, true)
                 );
-                return $this->response->setStatusCode(500)->setJSON([
+                $conflict = \App\Libraries\BookDatabaseError::conflict($result);
+                return $this->response->setStatusCode($conflict !== null ? 409 : 502)->setJSON([
                     "success" => false,
-                    "message" =>
-                        "Gagal mengupdate buku: " .
-                        ($result["response"] ?? "Unknown error"),
+                    "message" => \App\Libraries\BookDatabaseError::message($result),
                 ]);
             }
 
-            $this->invalidateBooksCache(["select" => "id,title,quantity,is_one_day_book"]);
-            $this->invalidateBooksCache(["select" => "id,title"]);
-            $this->invalidateBooksCache(["select" => "code"]);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
             
             return $this->response->setJSON([
                 "success" => true,
@@ -394,15 +334,9 @@ class BookManagementController extends Controller
             ]);
         } catch (\Exception $e) {
             log_message("error", "Exception in edit: " . $e->getMessage());
-            if ($isJsonRequest ?? false) {
-                return $this->response->setStatusCode(500)->setJSON([
-                    "success" => false,
-                    "message" => "Terjadi kesalahan: " . $e->getMessage(),
-                ]);
-            }
-            return redirect()
-                ->to("/management-buku")
-                ->with("error", "Terjadi kesalahan: " . $e->getMessage());
+            return $this->response->setStatusCode(500)->setJSON([
+                "success" => false, "message" => "Terjadi kesalahan saat memperbarui buku. Silakan coba lagi.",
+            ]);
         }
     }
 
@@ -444,12 +378,6 @@ class BookManagementController extends Controller
                     ->with("error", $result["message"] ?? "Gagal menghapus buku");
             }
 
-            $this->cache->delete("book_borrowers_" . $bookId);
-            $this->invalidateBooksCache(["select" => "id,title,quantity,is_one_day_book"]);
-            $this->invalidateBooksCache(["select" => "id,title"]);
-            $this->invalidateBooksCache(["select" => "code"]);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
-            $this->invalidateBooksCache([]);
 
             return redirect()
                 ->to("/management-buku")
@@ -505,7 +433,7 @@ class BookManagementController extends Controller
                             $errorCount++;
                             $errors[] =
                                 "Row " .
-                                ($index + 1) .
+                                ($batchIndex * $batchSize + $index + 1) .
                                 ": Missing required fields (code or title)";
                             continue;
                         }
@@ -552,7 +480,7 @@ class BookManagementController extends Controller
                             $errorCount++;
                             $errors[] =
                                 "Row " .
-                                ($index + 1) .
+                                ($batchIndex * $batchSize + $index + 1) .
                                 " (Code: {$book["code"]}): " .
                                 ($result["response"] ?? "Unknown error");
                             log_message(
@@ -569,7 +497,7 @@ class BookManagementController extends Controller
                     } catch (\Exception $e) {
                         $errorCount++;
                         $errors[] =
-                            "Row " . ($index + 1) . ": " . $e->getMessage();
+                            "Row " . ($batchIndex * $batchSize + $index + 1) . ": " . $e->getMessage();
                         log_message(
                             "error",
                             "Exception importing book: " . $e->getMessage()
@@ -617,132 +545,15 @@ class BookManagementController extends Controller
      */
     public function getBookBorrowers()
     {
+        $id = filter_var($this->request->getGetPost('book_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!$id) return $this->response->setStatusCode(400)->setJSON(['error' => 'book_id tidak valid']);
         try {
-            $bookId =
-                $this->request->getGet("book_id") ??
-                $this->request->getPost("book_id");
-
-            if (empty($bookId)) {
-                return $this->response
-                    ->setJSON(["error" => "book_id parameter is required"])
-                    ->setStatusCode(400);
-            }
-
-            $cacheKey = "book_borrowers_" . $bookId;
-            $cachedData = $this->cache->get($cacheKey);
-            if ($cachedData !== null) {
-                log_message("info", "Cache HIT for book borrowers: " . $bookId);
-                return $this->response->setJSON($cachedData);
-            }
-
-            // Fetch book data
-            $book = $this->supabaseRequest("GET", "books_view", null, [
-                "id" => "eq." . $bookId,
-                "is_test_data" => "eq.false",
-                "limit" => 1,
-            ]);
-
-            if (empty($book) || isset($book["error"])) {
-                return $this->response
-                    ->setJSON(["error" => "Book not found"])
-                    ->setStatusCode(404);
-            }
-
-            $bookData = $this->normalizeBookRow($book[0]);
-            $availableQuantity = (int) ($bookData["available"] ?? 0);
-
-            // Fetch active borrowers untuk buku ini
-            $activeBorrowers = $this->supabaseRequest(
-                "GET",
-                "transactions",
-                null,
-                [
-                    "book_id" => "eq." . $bookId,
-                    "status" => "eq.active",
-                    "type" => "eq.borrow",
-                    "order" => "tanggal.desc",
-                ]
-            );
-
-            // Fetch user details untuk setiap borrower
-            $borrowersWithDetails = [];
-            if (!isset($activeBorrowers["error"]) && !empty($activeBorrowers)) {
-                foreach ($activeBorrowers as $tx) {
-                    $userResult = $this->supabaseRequest("GET", "users_view", null, [
-                        "id" => "eq." . $tx["user_id"],
-                        "limit" => 1,
-                    ]);
-
-                    if (
-                        !isset($userResult["error"]) &&
-                        !empty($userResult)
-                    ) {
-                        $user = $userResult[0];
-                        // Calculate status (late or active)
-                        $status = "AKTIF";
-                        if (!empty($tx["due_date"])) {
-                            $dueDate = new \DateTime($tx["due_date"]);
-                            $today = new \DateTime();
-                            if ($today > $dueDate) {
-                                $status = "TERLAMBAT";
-                            }
-                        }
-
-                        $borrowersWithDetails[] = [
-                            "pic_name" => $user["nama"] ?? "-",
-                            "pic_class" => $user["nama_kelas"] ?? "-",
-                            "borrow_date" => $tx["tanggal"] ?? "-",
-                            "due_date" => $tx["due_date"] ?? "-",
-                            "status" => $status,
-                            "recorded_by" => $tx["pic_id"] ?? "-",
-                        ];
-                    }
-                }
-            }
-
-            $totalQuantity = (int) ($bookData["quantity"] ?? 0);
-            $isOutOfStock = $availableQuantity <= 0;
-            $result = [
-                "success" => true,
-                "book_id" => $bookId,
-                "total_quantity" => $totalQuantity,
-                "borrowed_count" => count($borrowersWithDetails),
-                "available_quantity" => $availableQuantity,
-                "is_out_of_stock" => $isOutOfStock,
-                "borrowers" => $borrowersWithDetails,
-                "book_info" => [
-                    "code" => $bookData["code"] ?? "-",
-                    "title" => $bookData["title"] ?? "-",
-                    "author" => $bookData["author"] ?? "-",
-                    "illustrator" => $bookData["illustrator"] ?? "-",
-                    "publisher" => $bookData["publisher"] ?? "-",
-                    "year" => $bookData["year"] ?? "-",
-                    "genre" => $bookData["genre"] ?? "-",
-                    "series" => $bookData["series"] ?? "-",
-                    "isbn" => $bookData["isbn"] ?? "-",
-                    "ddc_number" => $bookData["ddc_number"] ?? "-",
-                    "synopsis" => $bookData["synopsis"] ?? "-",
-                    "is_one_day_book" => $bookData["is_one_day_book"] ?? false,
-                    "shelf_position" => $bookData["shelf_position"] ?? "-",
-                    "available" => $bookData["available"] ?? false,
-                ],
-            ];
-
-            $this->cache->save($cacheKey, $result, 24 * 60 * 60);
-
-            return $this->response->setJSON($result);
+            return $this->response->setJSON($this->managementData()->borrowers($id));
+        } catch (\OutOfBoundsException $e) {
+            return $this->response->setStatusCode(404)->setJSON(['error' => $e->getMessage()]);
         } catch (\Exception $e) {
-            log_message(
-                "error",
-                "Error in getBookBorrowers: " . $e->getMessage()
-            );
-            return $this->response
-                ->setJSON([
-                    "error" =>
-                        "Error fetching borrower information: " .
-                        $e->getMessage(),
-                ])
-                ->setStatusCode(500);
+            log_message('error', 'Book borrowers: ' . $e->getMessage());
+            return $this->response->setStatusCode(502)->setJSON(['error' => 'Data peminjam gagal dimuat. Silakan coba lagi.']);
         }
     }
 }

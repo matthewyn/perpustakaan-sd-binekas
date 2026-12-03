@@ -54,7 +54,7 @@
                     <div class="mb-4">
                         <label for="navbar_logo" class="form-label">Logo Navbar</label>
                         <input type="file" class="form-control" id="navbar_logo" name="navbar_logo" 
-                               accept="image/*">
+                               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
                         <small class="form-text text-muted">Ukuran recommended: 50x50px. Format: PNG, JPG, atau WebP</small>
                         <?php if (!empty($websiteConfig['navbar_logo'])): ?>
                             <div>
@@ -67,7 +67,7 @@
                     <div class="mb-4">
                         <label for="homepage_logo" class="form-label">Logo Homepage</label>
                         <input type="file" class="form-control" id="homepage_logo" name="homepage_logo" 
-                               accept="image/*">
+                               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
                         <small class="form-text text-muted">Logo yang ditampilkan di halaman utama. Format: PNG, JPG, atau WebP</small>
                         <?php if (!empty($websiteConfig['homepage_logo'])): ?>
                             <div>
@@ -80,7 +80,7 @@
                     <div class="mb-4">
                         <label for="login_background_image" class="form-label">Background Login</label>
                         <input type="file" class="form-control" id="login_background_image" name="login_background_image" 
-                               accept="image/*">
+                               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
                         <small class="form-text text-muted">Gambar latar belakang halaman login. Format: PNG, JPG, atau WebP</small>
                         <?php if (!empty($websiteConfig['login_background_image'])): ?>
                             <div>
@@ -105,10 +105,38 @@
 </div>
 
 <script>
+const websiteImageTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const websiteFileInputs = document.querySelectorAll('#websiteForm input[type="file"]');
+function validateWebsiteImage(input) {
+    const file = input.files[0];
+    if (!file) return true;
+    const extension = file.name.split('.').pop().toLowerCase();
+    const expectedMime = websiteImageTypes[extension];
+    if (!expectedMime || (file.type && file.type !== expectedMime)) {
+        alert('Hanya file PNG, JPG/JPEG, atau WebP yang diperbolehkan.');
+        input.value = '';
+        input.focus();
+        return false;
+    }
+    return true;
+}
+websiteFileInputs.forEach(input => input.addEventListener('change', () => validateWebsiteImage(input)));
+
 document.getElementById('websiteForm').addEventListener('submit', function(e) {
     e.preventDefault();
 
+    const nameInput = document.getElementById('site_name');
+    const siteName = nameInput.value.trim();
+    if (!siteName) {
+        alert('Nama website wajib diisi dan tidak boleh hanya berisi spasi.');
+        nameInput.focus();
+        return;
+    }
+    for (const input of websiteFileInputs) {
+        if (!validateWebsiteImage(input)) return;
+    }
     const formData = new FormData(this);
+    formData.set('site_name', siteName);
     const submitBtn = document.getElementById('submitBtn');
     const originalText = submitBtn.innerHTML;
     

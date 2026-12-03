@@ -318,9 +318,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const pengembalianSection = document.getElementById('pengembalianSection');
     let siswaList = [];
     let guruList = [];
-    let bookTitles = [];
     let borrowingsList = [];
-    let returnsList = [];
     let usersByKey = {};
     let dataReady = { siswa: false, borrowings: false, guru: false };
     let fetchTimeout;
@@ -339,7 +337,9 @@ document.addEventListener('DOMContentLoaded', function() {
     // dan dipaginasi di client - mirip manajemen buku.
     let borrowingsSearchQuery = '';
     let returnsSearchQuery = '';
+    let allBorrowingsCachedAt = 0;
     let allBorrowingsCache = null; // diisi saat search aktif
+    let allReturnsCachedAt = 0;
     let allReturnsCache = null;    // diisi saat search aktif
 
     // Fetch data awal
@@ -363,13 +363,17 @@ document.addEventListener('DOMContentLoaded', function() {
         }, DATA_LOAD_TIMEOUT);
     }
 
+    let tablesInitialized = false;
     function checkAllDataReady() {
         if (dataReady.siswa && dataReady.borrowings) {
             clearTimeout(fetchTimeout);
             enablePengembalianAutocomplete();
             // Initialize tables with pagination on first load
-            refreshBorrowingsTable(1);
-            refreshReturnsTable(1);
+            if (!tablesInitialized) {
+                tablesInitialized = true;
+                refreshBorrowingsTable(1);
+                refreshReturnsTable(1);
+            }
         }
     }
 
@@ -557,7 +561,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Fetch books by search term (server-side search for performance)
     // Cache for book searches (local only)
     const bookSearchCache = {};
-    const BOOK_SEARCH_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes
+    const BOOK_SEARCH_CACHE_DURATION = 60 * 1000; // Match the server cache
 
     function fetchBooksBySearch(searchTerm, callback) {
         // Only search if term has minimum characters
@@ -606,29 +610,6 @@ document.addEventListener('DOMContentLoaded', function() {
             callback([]);
         });
     }
-
-    function fetchReturnsData(callback) {
-        $.get("<?= base_url('transaction/returns') ?>", function(response) {
-            if (response.success && Array.isArray(response.returns)) {
-                returnsList = response.returns;
-            } else {
-                returnsList = [];
-            }
-            if (typeof callback === 'function') callback();
-        }).fail(() => {
-            console.error('Failed to fetch returns data');
-            returnsList = [];
-            if (typeof callback === 'function') callback();
-        });
-    }
-
-    // ===== INITIAL DATA FETCHING =====
-    startDataLoadTimeout();
-    fetchReturnsData(function() {
-        fetchSiswaData();
-        fetchBorrowingsData();
-        fetchGuruData();
-    });
 
     // ===== TABLE SEARCH FUNCTIONS =====
     // Pencarian dilakukan terhadap SELURUH data (lihat refreshBorrowingsTable /
@@ -1022,7 +1003,7 @@ document.addEventListener('DOMContentLoaded', function() {
         let rows = '';
         let no = (page - 1) * ITEMS_PER_PAGE + 1;
         transactions.forEach(b => {
-            const user = usersByKey[b.user_id] || {};
+            const user = { nama: b.user_name, class_id: b.user_class_id, ...(usersByKey[b.user_id] || {}) };
             const bookTitle = b.book_title || '-';
 
             const classId = user.class_id || null;
@@ -1042,22 +1023,25 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function matchesQuery(item, query) {
-        const user = usersByKey[item.user_id] || {};
+        const user = usersByKey[item.user_id] || { nama: item.user_name };
         const nama = (user.nama || '').toLowerCase();
         const buku = (item.book_title || '').toLowerCase();
         return nama.includes(query) || buku.includes(query);
     }
 
+    let borrowingsRequest = null;
     function refreshBorrowingsTable(page = 1) {
         currentBorrowingsPage = page;
+        if (borrowingsRequest) borrowingsRequest.abort();
 
         // Mode pencarian: filter & paginasi dilakukan di client dari seluruh data
         if (borrowingsSearchQuery) {
-            if (allBorrowingsCache === null) {
+            if (allBorrowingsCache === null || Date.now() - allBorrowingsCachedAt > 30000) {
                 // Belum punya cache seluruh data, ambil sekali dari server (all=1)
-                $.get("<?= base_url('transaction/borrowings-all') ?>", { all: 1 }, function(response) {
+                borrowingsRequest = $.get("<?= base_url('transaction/borrowings-all') ?>", { all: 1 }, function(response) {
                     if (response.success && Array.isArray(response.borrowings)) {
                         allBorrowingsCache = response.borrowings;
+                        allBorrowingsCachedAt = Date.now();
                         renderBorrowingsFromCache(page);
                     }
                 });
@@ -1068,7 +1052,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         // Mode normal: server-side pagination (hemat memori)
-        $.get("<?= base_url('transaction/borrowings-all') ?>", {
+        borrowingsRequest = $.get("<?= base_url('transaction/borrowings-all') ?>", {
             page: page,
             limit: ITEMS_PER_PAGE
         }, function(response) {
@@ -1104,7 +1088,7 @@ document.addEventListener('DOMContentLoaded', function() {
         let rows = '';
         let no = (page - 1) * ITEMS_PER_PAGE + 1;
         transactions.forEach(r => {
-            const user = usersByKey[r.user_id] || {};
+            const user = { nama: r.user_name, class_id: r.user_class_id, ...(usersByKey[r.user_id] || {}) };
             const bookTitle = r.book_title || '-';
 
             const classId = user.class_id || null;
@@ -1121,14 +1105,17 @@ document.addEventListener('DOMContentLoaded', function() {
         return rows;
     }
 
+    let returnsRequest = null;
     function refreshReturnsTable(page = 1) {
         currentReturnsPage = page;
+        if (returnsRequest) returnsRequest.abort();
 
         if (returnsSearchQuery) {
-            if (allReturnsCache === null) {
-                $.get("<?= base_url('transaction/returns-all') ?>", { all: 1 }, function(response) {
+            if (allReturnsCache === null || Date.now() - allReturnsCachedAt > 30000) {
+                returnsRequest = $.get("<?= base_url('transaction/returns-all') ?>", { all: 1 }, function(response) {
                     if (response.success && Array.isArray(response.returns)) {
                         allReturnsCache = response.returns;
+                        allReturnsCachedAt = Date.now();
                         renderReturnsFromCache(page);
                     }
                 });
@@ -1138,7 +1125,7 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
 
-        $.get("<?= base_url('transaction/returns-all') ?>", {
+        returnsRequest = $.get("<?= base_url('transaction/returns-all') ?>", {
             page: page,
             limit: ITEMS_PER_PAGE
         }, function(response) {
@@ -1186,12 +1173,10 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     startDataLoadTimeout();
-    fetchReturnsData(function() {
-        fetchSiswaData();
-        fetchBorrowingsData();
-        fetchGuruData();
-        fetchClassesData();
-    });
+    fetchSiswaData();
+    fetchBorrowingsData();
+    fetchGuruData();
+    fetchClassesData();
 
     // ===== PAGINATION RENDERING FUNCTIONS =====
     function renderBorrowingsPagination() {
@@ -1278,7 +1263,6 @@ document.addEventListener('DOMContentLoaded', function() {
         const totalAvailablePercent = document.querySelectorAll('.card-body')[2]?.querySelector('.ms-auto')?.textContent.split('%')[0].trim() || '0';
 
         const timestamp = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
-        const chartImageData = document.getElementById('flot-dashboard-chart').innerHTML;
         
         // Get current chart from DOM
         const chartCanvas = document.querySelector('#flot-dashboard-chart canvas');

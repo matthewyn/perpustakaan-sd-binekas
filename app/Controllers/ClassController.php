@@ -65,6 +65,9 @@ class ClassController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -84,55 +87,39 @@ class ClassController extends Controller
             ];
         }
 
-        return json_decode($response, true);
+        $decoded = json_decode($response, true);
+        return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
+    }
+
+    private function managementData(): \App\Libraries\ClassManagementData
+    {
+        return new \App\Libraries\ClassManagementData($this->cache,
+            fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+    }
+
+    private function readRows(string $table, array $params): array
+    {
+        $reader = new \App\Libraries\ClassLoanData($this->cache,
+            fn($method, $table, $data, $query) => $this->supabaseRequest($method, $table, $data, $query));
+        return $reader->rows($table, $params);
     }
 
     public function index()
     {
-        // Get all classes with student and book counts
-        $classes = $this->supabaseRequest("GET", $this->classTable, null, [
-            "order" => "created_at.desc",
-        ]);
-
-        if (isset($classes["error"])) {
-            $classes = [];
-        }
-
-        // Enrich classes with counts
-        foreach ($classes as &$class) {
-            // Count students in this class
-            $students = $this->supabaseRequest("GET", "users_view", null, [
-                "class_id" => "eq." . $class["id"],
-                "role" => "eq.murid",
-                "is_active" => "eq.true",
-                "select" => "id",
-            ]);
-            $class["student_count"] = isset($students["error"])
-                ? 0
-                : count($students);
-        }
-        unset($class);
-
-        $gradeSixClasses = array_values(array_filter($classes, function ($class) {
-            return preg_match('/^\s*(kelas\s*)?6\b/i', $class["nama_kelas"] ?? "") === 1;
-        }));
-
-        return view("management_class", [
-            "classes" => $classes,
-            "gradeSixClasses" => $gradeSixClasses,
-        ]);
+        $classes = $this->managementData()->snapshot()['classes'];
+        $gradeSixClasses = array_values(array_filter($classes, static fn($class) =>
+            preg_match('/^\s*(kelas\s*)?6\b/i', $class['nama_kelas'] ?? '') === 1
+        ));
+        return view('management_class', compact('classes', 'gradeSixClasses'));
     }
 
     public function list()
     {
-        $classes = $this->supabaseRequest("GET", $this->classTable, null, [
-            "order" => "created_at.desc",
-        ]);
-
-        return $this->response->setJSON([
-            "success" => !isset($classes["error"]),
-            "classes" => $classes ?? [],
-        ]);
+        try {
+            return $this->response->setJSON(['success' => true, 'classes' => $this->managementData()->classes()]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'classes' => [], 'message' => $e->getMessage()]);
+        }
     }
 
     public function add()
@@ -142,12 +129,13 @@ class ClassController extends Controller
             "Add Class POST Data: " . json_encode($this->request->getPost())
         );
 
-        $namaKelas = $this->request->getPost("nama_kelas");
+        $nameInput = $this->request->getPost("nama_kelas");
+        $namaKelas = is_string($nameInput) ? preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $nameInput) : null;
 
-        if (empty($namaKelas)) {
-            return $this->response->setJSON([
+        if ($namaKelas === null || $namaKelas === '') {
+            return $this->response->setStatusCode(422)->setJSON([
                 "success" => false,
-                "message" => "Nama kelas harus diisi",
+                "message" => "Nama kelas wajib diisi dan tidak boleh hanya berisi spasi.",
             ]);
         }
 
@@ -157,7 +145,7 @@ class ClassController extends Controller
         ];
 
         $result = $this->supabaseRequest("POST", $this->classTable, $data);
-        $this->cache->delete("classes_list");
+
         log_message("info", "Add Class Response: " . json_encode($result));
 
 
@@ -179,118 +167,40 @@ class ClassController extends Controller
 
     public function update($id = null)
     {
-        log_message(
-            "info",
-            "Update Class ID: " .
-                $id .
-                " POST Data: " .
-                json_encode($this->request->getPost())
-        );
-
-        if (empty($id)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "ID kelas tidak valid",
-            ]);
+        if (!filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => 'ID kelas tidak valid']);
         }
-
-        $existingClass = $this->supabaseRequest(
-            "GET",
-            $this->classTable,
-            null,
-            [
-                "id" => "eq." . $id,
-                "limit" => 1,
-            ]
-        );
-
-        if (isset($existingClass["error"]) || empty($existingClass)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Kelas tidak ditemukan",
-            ]);
+        $name = $this->request->getPost('nama_kelas');
+        if ($name !== null && (!is_string($name) || trim($name) === '')) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => 'Nama kelas harus diisi']);
         }
-
-        // Handle name update
-        $namaKelas = $this->request->getPost("nama_kelas");
-        if (!empty($namaKelas)) {
-            $updateData = [
-                "nama_kelas" => $namaKelas,
-                "updated_at" => date("Y-m-d H:i:s"),
-            ];
-
-            $endpoint = $this->classTable . "?id=eq." . $id;
-            $result = $this->supabaseRequest("PATCH", $endpoint, $updateData);
-
-            if (isset($result["error"])) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "Gagal mengupdate nama kelas",
-                ]);
+        try {
+            $studentInput = $this->request->getPost('student_ids');
+            $studentIds = $studentInput === null ? null : \App\Libraries\ClassMembershipWriter::studentIds($studentInput);
+            $classes = $this->readRows('classes', ['id' => 'eq.' . $id, 'select' => 'id,nama_kelas']);
+            if ($classes === []) return $this->response->setStatusCode(404)->setJSON(['success' => false, 'message' => 'Kelas tidak ditemukan']);
+            if ($studentIds !== null) {
+                $writer = new \App\Libraries\ClassMembershipWriter($this->cache,
+                    fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params));
+                $writer->assign((int) $id, $studentIds);
             }
+            if ($name !== null && trim($name) !== $classes[0]['nama_kelas']) {
+                $result = $this->supabaseRequest('PATCH', 'classes?id=eq.' . $id, ['nama_kelas' => trim($name), 'updated_at' => date('Y-m-d H:i:s')]);
+                if (isset($result['error']) || $result === []) throw new \RuntimeException('Nama kelas gagal diperbarui');
+            }
+            return $this->response->setJSON(['success' => true, 'message' => 'Kelas berhasil diupdate']);
+        } catch (\InvalidArgumentException $e) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => $e->getMessage()]);
         }
-
-        // Handle student assignments
-        $studentIds = $this->request->getPost("student_ids");
-        if ($studentIds !== null) {
-            if (is_string($studentIds)) {
-                $studentIds = json_decode($studentIds, true);
-            }
-            $studentIds = is_array($studentIds) ? $studentIds : [];
-
-            // Get current students in this class
-            $currentStudents = $this->supabaseRequest("GET", "users_view", null, [
-                "class_id" => "eq." . $id,
-                "role" => "eq.murid",
-                "is_active" => "eq.true",
-                "select" => "id",
-            ]);
-            $currentStudentIds = isset($currentStudents["error"])
-                ? []
-                : array_column($currentStudents, "id");
-
-            // Students to remove (set class_id to null)
-            $toRemove = array_diff($currentStudentIds, $studentIds);
-            foreach ($toRemove as $userId) {
-                $this->supabaseRequest("PATCH", "students?user_id=eq." . $userId, [
-                    "class_id" => null,
-                ]);
-            }
-
-            // Students to add (set class_id to this class)
-            $toAdd = array_diff($studentIds, $currentStudentIds);
-            foreach ($toAdd as $userId) {
-                $this->supabaseRequest("PATCH", "students?user_id=eq." . $userId, [
-                    "class_id" => (int) $id,
-                ]);
-            }
-        }
-
-        $this->cache->delete("class_data_" . $id);
-        $this->cache->delete("classes_list");
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama",
-        ]);
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn",
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
-
-        return $this->response->setJSON([
-            "success" => true,
-            "message" => "Kelas berhasil diupdate",
-        ]);
     }
 
     public function delete($id = null)
     {
         log_message("info", "Delete Class ID: " . $id);
 
-        if (empty($id)) {
+        if (!filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
             return $this->response->setJSON([
                 "success" => false,
                 "message" => "ID kelas tidak valid",
@@ -310,9 +220,11 @@ class ClassController extends Controller
         }
 
         // Remove class_id from all students in this class
-        $this->supabaseRequest("PATCH", "students?class_id=eq." . $id, [
+        $unlinked = $this->supabaseRequest("PATCH", "students?class_id=eq." . $id, [
             "class_id" => null,
         ]);
+
+        if (isset($unlinked['error'])) return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => 'Siswa gagal dilepas dari kelas']);
 
         // Delete the class
         $endpoint = $this->classTable . "?id=eq." . $id;
@@ -327,19 +239,7 @@ class ClassController extends Controller
             ]);
         }
 
-        $this->cache->delete("class_data_" . $id);
-        $this->cache->delete("classes_list");
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama",
-        ]);
-        $this->invalidateUserCache([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn",
-        ]);
-        $this->invalidateUserCache(['select' => 'id,nama,class_id']);
+
 
         return $this->response->setJSON([
             "success" => true,
@@ -362,8 +262,6 @@ class ClassController extends Controller
             ]);
         }
 
-        $this->cache->delete("classes_list");
-        $this->invalidateUserCache([]);
 
         return $this->response->setJSON([
             "success" => true,
@@ -404,18 +302,14 @@ class ClassController extends Controller
             ]);
         }
 
-        $students = $this->fetchAllUsers([
-            "class_id" => "eq." . $classId,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn,class_id",
-        ]);
-
-        if (isset($students["error"])) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Gagal mengambil data siswa",
-                "data" => $students,
+        try {
+            $students = $this->readRows("users_view", [
+                "class_id" => "eq." . $classId,
+                "role" => "eq.murid",
+                "select" => "id,nama,nisn,class_id", "is_active" => "eq.true", "order" => "id.asc",
             ]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => $e->getMessage()]);
         }
 
         if (empty($students)) {
@@ -426,27 +320,16 @@ class ClassController extends Controller
         }
 
         $studentIds = array_map(fn($student) => (int) $student["id"], $students);
-        $activeTransactions = $this->supabaseRequest("GET", "transactions", null, [
-            "user_id" => "in.(" . implode(",", $studentIds) . ")",
-            "status" => "eq.active",
-            "select" => "id,user_id",
-            "limit" => 1,
-        ]);
-
-        if (isset($activeTransactions["error"])) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Gagal mengecek transaksi aktif siswa",
-                "data" => $activeTransactions,
+        foreach (array_chunk($studentIds, 100) as $chunk) {
+            $activeTransactions = $this->supabaseRequest('GET', 'transactions', null, [
+                'user_id' => 'in.(' . implode(',', $chunk) . ')', 'status' => 'eq.active', 'select' => 'id,user_id', 'limit' => 1,
             ]);
-        }
-
-        if (!empty($activeTransactions)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Masih ada siswa yang memiliki peminjaman aktif. Selesaikan pengembalian dulu.",
-                "data" => $activeTransactions,
-            ]);
+            if (isset($activeTransactions['error'])) {
+                return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => 'Gagal mengecek transaksi aktif siswa']);
+            }
+            if ($activeTransactions !== []) {
+                return $this->response->setJSON(['success' => false, 'message' => 'Masih ada siswa yang memiliki peminjaman aktif. Selesaikan pengembalian dulu.']);
+            }
         }
 
         $deletedCount = 0;
@@ -464,9 +347,7 @@ class ClassController extends Controller
             $deletedCount++;
         }
 
-        $this->cache->delete("class_data_" . $classId);
-        $this->cache->delete("classes_list");
-        $this->invalidateUserCache([]);
+
 
         return $this->response->setJSON([
             "success" => true,
@@ -475,58 +356,17 @@ class ClassController extends Controller
         ]);
     }
 
-    public function getUnassignedStudents()
-    {
-        // Get students where class_id is null
-        $students = $this->supabaseRequest("GET", "users_view", null, [
-            "role" => "eq.murid",
-            "class_id" => "is.null",
-            "is_active" => "eq.true",
-            "order" => "nama.asc",
-        ]);
-
-        return $this->response->setJSON([
-            "success" => true,
-            "students" => isset($students["error"]) ? [] : $students,
-        ]);
-    }
-
-    public function getUnassignedBooks()
-    {
-        return $this->response->setJSON([
-            "success" => true,
-            "books" => [],
-        ]);
-    }
-
     public function getClassMembers($id)
     {
-        $class = $this->supabaseRequest("GET", $this->classTable, null, [
-            "id" => "eq." . $id,
-            "limit" => 1,
-        ]);
-
-        if (isset($class["error"]) || empty($class)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Kelas tidak ditemukan",
-            ]);
+        if (!filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+            return $this->response->setStatusCode(422)->setJSON(['success' => false, 'message' => 'ID kelas tidak valid']);
         }
-
-        $classData = $class[0];
-
-        // Get students in this class
-        $students = $this->fetchAllUsers([
-            "class_id" => "eq." . $id,
-            "role" => "eq.murid",
-            "select" => "id,nama,nisn",
-        ]);
-        $students = isset($students["error"]) ? [] : $students;
-
-        return $this->response->setJSON([
-            "success" => true,
-            "class" => $classData,
-            "students" => $students,
-        ]);
+        try {
+            return $this->response->setJSON($this->managementData()->members((int) $id, $this->request->getGet('include_available') === '1'));
+        } catch (\OutOfBoundsException $e) {
+            return $this->response->setStatusCode(404)->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } catch (\RuntimeException $e) {
+            return $this->response->setStatusCode(502)->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        }
     }
 }

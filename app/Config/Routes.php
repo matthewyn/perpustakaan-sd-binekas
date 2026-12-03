@@ -28,7 +28,6 @@ $routes->post(
 
 $routes->get("transaction/borrowings", "TransactionController::getBorrowings");
 $routes->get("transaction/borrowings-all", "TransactionController::getAllBorrowings");
-$routes->get("transaction/returns", "TransactionController::getReturns");
 $routes->get("transaction/returns-all", "TransactionController::getAllReturns");
 
 $routes->match(
@@ -79,14 +78,6 @@ $routes->post("classes/delete/(:any)", 'ClassController::delete/$1');
 $routes->post("classes/reset-students", "ClassController::resetStudents");
 $routes->post("classes/delete-students", "ClassController::deleteStudentsByClass");
 $routes->get(
-    "classes/getUnassignedStudents",
-    "ClassController::getUnassignedStudents"
-);
-$routes->get(
-    "classes/getUnassignedBooks",
-    "ClassController::getUnassignedBooks"
-);
-$routes->get(
     "classes/getClassMembers/(:any)",
     'ClassController::getClassMembers/$1'
 );
@@ -117,10 +108,6 @@ $routes->post(
 $routes->post(
     "peminjaman-kelas/return-multiple",
     "ClassTransactionController::returnMultiple"
-);
-$routes->post(
-    "peminjaman-kelas/apply-late-penalties",
-    "ClassTransactionController::applyLatePenalties"
 );
 
 $routes->get("management-website", "WebsiteManagementController::index");

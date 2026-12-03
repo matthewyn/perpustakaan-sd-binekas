@@ -4,6 +4,14 @@ namespace App\Traits;
 
 trait BookTrait
 {
+    /** Versioned keys invalidate only book data, including requests already in flight. */
+    private function bookCacheKey(string $scope, array $params = []): string
+    {
+        ksort($params);
+        $version = $this->cache->get('books_cache_version') ?? 'initial';
+        return 'books_' . $scope . '_' . hash('sha256', $version . json_encode($params));
+    }
+
     private function normalizeBookQueryParams(array $queryParams): array
     {
         if (array_key_exists("is_test_data", $queryParams)) {
@@ -46,7 +54,7 @@ trait BookTrait
     private function fetchAllBooks($queryParams = [])
     {
         // Try cache first
-        $cacheKey = 'all_books_class_' . md5(json_encode($queryParams));
+        $cacheKey = $this->bookCacheKey('all', $this->normalizeBookQueryParams($queryParams));
         $cachedBooks = $this->cache->get($cacheKey);
 
         if ($cachedBooks !== null) {
@@ -72,7 +80,7 @@ trait BookTrait
                     "error",
                     "Error fetching books at offset " . $offset
                 );
-                break;
+                return $allBooks; // Never cache an incomplete result.
             }
 
             $count = count($books);
@@ -90,7 +98,7 @@ trait BookTrait
             }
         }
 
-        $this->cache->save($cacheKey, $allBooks, 24 * 60 * 60); // Cache for 24 hours
+        $this->cache->save($cacheKey, $allBooks, 300); // Cache for five minutes
 
         log_message("info", "Total books fetched: " . count($allBooks));
         return $allBooks;
@@ -98,29 +106,19 @@ trait BookTrait
 
     private function invalidateBooksCache($queryParams = []): void
     {
-        if (empty($queryParams)) {
-            // No params = nuke all book cache keys
-            // CodeIgniter's file cache doesn't support pattern deletion,
-            // so we delete the known common keys or use cache()->clean()
-            $this->cache->clean();
-            log_message('info', 'Books cache cleared (all)');
-            return;
-        }
-
-        $cacheKey = 'all_books_class_' . md5(json_encode($queryParams));
-        $this->cache->delete($cacheKey);
-        log_message('info', 'Books cache invalidated for key: ' . $cacheKey);
+        // Rotate the namespace instead of clearing unrelated user/class caches.
+        $this->cache->save('books_cache_version', bin2hex(random_bytes(16)), 86400);
     }
 
     /**
-     * Get the full genre list, cached for 24 h.
+     * Get the full genre list, cached for five minutes.
      */
     private function getAllGenres(): array
     {
-        $cacheKey = "all_genres_v1";
+        $cacheKey = $this->bookCacheKey("genres");
         $genres = $this->cache->get($cacheKey);
 
-        if (!is_array($genres) || empty($genres)) {
+        if (!is_array($genres)) {
             $raw = $this->supabaseRequest("GET", "genres", null, [
                 "select" => "name",
                 "order" => "name.asc",
@@ -138,10 +136,8 @@ trait BookTrait
             );
             sort($freshGenres);
 
-            if (!empty($freshGenres)) {
-                $genres = $freshGenres;
-                $this->cache->save($cacheKey, $genres, 24 * 60 * 60);
-            }
+            $genres = $freshGenres;
+            $this->cache->save($cacheKey, $genres, 300);
         }
 
         return is_array($genres) ? $genres : [];
@@ -170,22 +166,35 @@ trait BookTrait
             return null;
         }
 
+        $cacheKey = 'book_name_' . hash('sha256', $table . "\0" . $name);
+        $cached = $this->cache->get($cacheKey);
+        if (is_int($cached)) {
+            return $cached;
+        }
+
         $existing = $this->supabaseRequest("GET", $table, null, [
             "name" => "eq." . $name,
             "select" => "id",
             "limit" => 1,
         ]);
 
-        if (!isset($existing["error"]) && !empty($existing[0]["id"])) {
-            return (int) $existing[0]["id"];
+        if (!is_array($existing) || isset($existing["error"])) {
+            throw new \RuntimeException("Unable to look up " . $table);
+        }
+        if (!empty($existing[0]["id"])) {
+            $id = (int) $existing[0]["id"];
+            $this->cache->save($cacheKey, $id, 300);
+            return $id;
         }
 
         $created = $this->supabaseRequest("POST", $table, ["name" => $name]);
         if (isset($created["error"]) || empty($created[0]["id"])) {
-            return null;
+            throw new \RuntimeException(\App\Libraries\BookDatabaseError::message(is_array($created) ? $created : []));
         }
 
-        return (int) $created[0]["id"];
+        $id = (int) $created[0]["id"];
+        $this->cache->save($cacheKey, $id, 300);
+        return $id;
     }
 
     private function buildBookBaseData(array $source): array
@@ -219,55 +228,67 @@ trait BookTrait
         return $data;
     }
 
-    private function syncBookPeople(int $bookId, $names, string $role): void
+    private function writeBookRelations(string $method, string $endpoint, ?array $data = null): void
     {
-        $this->supabaseRequest("DELETE", "book_authors?book_id=eq." . $bookId . "&role=eq." . $role);
-
-        foreach ($this->splitBookNames($names) as $name) {
-            $authorId = $this->getOrCreateNameId("authors", $name);
-            if ($authorId === null) {
-                continue;
-            }
-
-            $this->supabaseRequest("POST", "book_authors", [
-                "book_id" => $bookId,
-                "author_id" => $authorId,
-                "role" => $role,
-            ]);
+        $result = $this->supabaseRequest($method, $endpoint, $data);
+        if (!is_array($result) || isset($result['error'])) {
+            throw new \RuntimeException(\App\Libraries\BookDatabaseError::message(is_array($result) ? $result : []));
         }
     }
 
-    private function syncBookGenres(int $bookId, $genres): void
+    private function syncBookMetadata(int $bookId, array $source, bool $isNew = false): void
     {
-        $this->supabaseRequest("DELETE", "book_genres?book_id=eq." . $bookId);
-
-        foreach ($this->splitBookNames($genres) as $name) {
-            $genreId = $this->getOrCreateNameId("genres", $name);
-            if ($genreId === null) {
-                continue;
+        $people = [];
+        foreach ([
+            'penulis' => $source['author'] ?? ($source['pengarang'] ?? ''),
+            'ilustrator' => $source['illustrator'] ?? '',
+        ] as $role => $names) {
+            foreach ($this->splitBookNames($names) as $name) {
+                $people[] = [
+                    'book_id' => $bookId,
+                    'author_id' => $this->getOrCreateNameId('authors', $name),
+                    'role' => $role,
+                ];
             }
+        }
+        $genres = [];
+        foreach ($this->splitBookNames($source['genre'] ?? ($source['kategori'] ?? '')) as $name) {
+            $genres[] = [
+                'book_id' => $bookId,
+                'genre_id' => $this->getOrCreateNameId('genres', $name),
+            ];
+        }
 
-            $this->supabaseRequest("POST", "book_genres", [
-                "book_id" => $bookId,
-                "genre_id" => $genreId,
-            ]);
+        // A newly inserted book cannot have old relationships to delete.
+        if (!$isNew) {
+            $this->writeBookRelations('DELETE', 'book_authors?book_id=eq.' . $bookId);
+            $this->writeBookRelations('DELETE', 'book_genres?book_id=eq.' . $bookId);
+        }
+        if ($people !== []) {
+            $this->writeBookRelations('POST', 'book_authors', $people);
+        }
+        if ($genres !== []) {
+            $this->writeBookRelations('POST', 'book_genres', $genres);
         }
     }
 
-    private function syncBookMetadata(int $bookId, array $source): void
-    {
-        $this->syncBookPeople($bookId, $source["author"] ?? ($source["pengarang"] ?? ""), "penulis");
-        $this->syncBookPeople($bookId, $source["illustrator"] ?? "", "ilustrator");
-        $this->syncBookGenres($bookId, $source["genre"] ?? ($source["kategori"] ?? ""));
-    }
-
-    private function syncBookCopies(int $bookId, array $source)
+    private function syncBookCopies(int $bookId, array $source, bool $isNew = false)
     {
         if (!array_key_exists("uid", $source) && !array_key_exists("rfid_uid", $source)) {
             return null;
         }
 
         $uids = $this->getBookCopyUidsFromSource($source);
+        if ($isNew) {
+            if ($uids === []) {
+                return null;
+            }
+            $result = $this->supabaseRequest('POST', 'book_copies', array_map(
+                static fn($uid) => ['book_id' => $bookId, 'uid' => $uid, 'is_active' => true],
+                $uids
+            ));
+            return is_array($result) && !isset($result['error']) ? null : ($result ?? ['error' => 'Invalid copy response']);
+        }
         $existing = $this->supabaseRequest("GET", "book_copies", null, [
             "book_id" => "eq." . $bookId,
             "select" => "id,uid",
@@ -317,6 +338,15 @@ trait BookTrait
     }
 
     private function deleteNormalizedBook(int $bookId)
+    {
+        try {
+            return $this->deleteNormalizedBookUncached($bookId);
+        } finally {
+            $this->invalidateBooksCache();
+        }
+    }
+
+    private function deleteNormalizedBookUncached(int $bookId)
     {
         $activeTransactions = $this->supabaseRequest("GET", "transactions", null, [
             "book_id" => "eq." . $bookId,
@@ -389,13 +419,31 @@ trait BookTrait
 
     private function createNormalizedBook(array $source)
     {
-        $created = $this->supabaseRequest("POST", "books", $this->buildBookBaseData($source));
-        if (isset($created["error"]) || empty($created[0]["id"])) {
-            return $created;
+        try {
+            return $this->createNormalizedBookUncached($source);
+        } finally {
+            $this->invalidateBooksCache();
+        }
+    }
+
+    private function createNormalizedBookUncached(array $source)
+    {
+        $baseData = $this->buildBookBaseData($source);
+        for ($attempt = 0; ; $attempt++) {
+            $created = $this->supabaseRequest("POST", "books", $baseData);
+            $conflict = is_array($created) ? \App\Libraries\BookDatabaseError::conflict($created) : null;
+            // Retry only a rejected base insert, never a partially saved book.
+            if (empty($source['_retry_school_code']) || $attempt >= 2 || ($conflict['field'] ?? null) !== 'code') {
+                break;
+            }
+            $baseData['code'] = $this->generateKodeSekolah();
+        }
+        if (!is_array($created) || isset($created["error"]) || empty($created[0]["id"])) {
+            return is_array($created) && isset($created['error']) ? $created : ['error' => 'Invalid book creation response'];
         }
 
-        $this->syncBookMetadata((int) $created[0]["id"], $source);
-        $copyResult = $this->syncBookCopies((int) $created[0]["id"], $source);
+        $this->syncBookMetadata((int) $created[0]["id"], $source, true);
+        $copyResult = $this->syncBookCopies((int) $created[0]["id"], $source, true);
         if (is_array($copyResult) && isset($copyResult["error"])) {
             return $copyResult;
         }
@@ -403,6 +451,15 @@ trait BookTrait
     }
 
     private function updateNormalizedBook(int $bookId, array $source)
+    {
+        try {
+            return $this->updateNormalizedBookUncached($bookId, $source);
+        } finally {
+            $this->invalidateBooksCache();
+        }
+    }
+
+    private function updateNormalizedBookUncached(int $bookId, array $source)
     {
         $updated = $this->supabaseRequest("PATCH", "books?id=eq." . $bookId, $this->buildBookBaseData($source));
         if (isset($updated["error"])) {

@@ -434,7 +434,6 @@ document.addEventListener('DOMContentLoaded', function() {
     let currentClassId = null;
     let currentClassName = null;
     let classStudents = [];
-    let classBooks = [];
     let activeBorrowings = [];
     let allClasses = <?= json_encode($classes) ?>;
     
@@ -445,10 +444,10 @@ document.addEventListener('DOMContentLoaded', function() {
     let showClassSelectionToast = true;
     
     const classDataCache = {};
-    const CACHE_DURATION = 5 * 60 * 1000;
+    const CACHE_DURATION = 30 * 1000;
     
     const bookSearchCache = {};
-    const BOOK_SEARCH_CACHE_DURATION = 10 * 60 * 1000;
+    const BOOK_SEARCH_CACHE_DURATION = 60 * 1000;
 
     const collapsePeminjaman = document.getElementById('collapsePeminjamanExample');
     const chevronPeminjaman = document.querySelector('[data-bs-target="#collapsePeminjamanExample"]');
@@ -496,7 +495,17 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
+    let classRequest = null;
+    let historyRequest = null;
+
     function loadClassData(classId) {
+        if (classRequest) classRequest.abort();
+        if (historyRequest) historyRequest.abort();
+        activeBorrowings = [];
+        borrowingsData = [];
+        returnsData = [];
+        refreshBorrowingsTable(1);
+        refreshReturnsTable(1);
         currentClassId = classId;
         
         const now = Date.now();
@@ -507,9 +516,10 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
         
-        $.get("<?= base_url(
+        classRequest = $.get("<?= base_url(
             "peminjaman-kelas/class-data"
         ) ?>", { class_id: classId }, function(response) {
+            if (String(currentClassId) !== String(classId)) return;
             if (response.success) {
                 classDataCache[classId] = {
                     data: response,
@@ -520,8 +530,9 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 showToast(response.message || 'Gagal memuat data kelas', 'error');
             }
-        }).fail(function() {
-            showToast('Terjadi kesalahan saat memuat data kelas', 'error');
+        }).fail(function(xhr, status) {
+            if (status === 'abort') return;
+            showToast(xhr.responseJSON?.message || 'Terjadi kesalahan saat memuat data kelas', 'error');
         });
     }
 
@@ -542,8 +553,7 @@ document.addEventListener('DOMContentLoaded', function() {
         
         setupStudentAutocomplete();
         setupBookAutocomplete();
-        loadTransactions('borrow');
-        loadTransactions('return');
+        loadTransactions();
         
         if (showClassSelectionToast) {
             showToast('Kelas ' + currentClassName + ' berhasil dipilih');
@@ -786,28 +796,31 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    function loadTransactions(type) {
+    function loadTransactions(onLoaded) {
         if (!currentClassId) return;
-
-        $.ajax({
+        const requestedClass = currentClassId;
+        if (historyRequest) historyRequest.abort();
+        historyRequest = $.ajax({
             url: "<?= base_url("peminjaman-kelas/transactions") ?>",
             type: 'POST',
             contentType: 'application/json',
-            data: JSON.stringify({
-                class_id: currentClassId,
-                type: type,
-                students: classStudents
-            }),
+            data: JSON.stringify({ class_id: requestedClass }),
             dataType: 'json',
             success: function(response) {
-                if (response.success) {
-                    if (type === 'borrow') {
-                        renderBorrowingsTable(response.transactions);
-                        activeBorrowings = response.transactions.filter(t => t.status === 'active');
-                    } else if (type === 'return') {
-                        renderReturnsTable(response.transactions);
-                    }
+                if (String(currentClassId) !== String(requestedClass)) return;
+                if (!response.success) {
+                    showToast(response.message || 'Gagal memuat transaksi', 'error');
+                    return;
                 }
+                const transactions = response.transactions || [];
+                const borrowings = transactions.filter(t => t.type === 'borrow');
+                renderBorrowingsTable(borrowings);
+                renderReturnsTable(transactions.filter(t => t.type === 'return'));
+                activeBorrowings = borrowings.filter(t => t.status === 'active');
+                if (typeof onLoaded === 'function') onLoaded();
+            },
+            error: function(xhr, status) {
+                if (status !== 'abort') showToast(xhr.responseJSON?.message || 'Gagal memuat transaksi', 'error');
             }
         });
     }
@@ -860,28 +873,8 @@ document.addEventListener('DOMContentLoaded', function() {
         
         $('#namaCari, #judulCari').removeAttr('required');
         
-        $.ajax({
-            url: "<?= base_url("peminjaman-kelas/transactions") ?>",
-            type: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({
-                class_id: currentClassId,
-                type: 'borrow',
-                students: classStudents
-            }),
-            dataType: 'json',
-            success: function(response) {
-                if (response.success) {
-                    activeBorrowings = response.transactions.filter(t => t.status === 'active');
-                    loadPengembalianChecklist();
-                } else {
-                    showToast('Gagal memuat data peminjaman', 'error');
-                }
-            },
-            error: function(error) {
-                showToast('Error: ' + error.statusText, 'error');
-            }
-        });
+        $('#checklistPengembalian').empty();
+        loadTransactions(loadPengembalianChecklist);
     });
 
     transactionForm.addEventListener('submit', function(e) {
@@ -939,8 +932,6 @@ document.addEventListener('DOMContentLoaded', function() {
                     delete classDataCache[currentClassId];
                     
                     showClassSelectionToast = false;
-                    loadTransactions('borrow');
-                    loadTransactions('return');
                     loadClassData(currentClassId);
                     
                     transactionForm.reset();
@@ -1001,10 +992,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     delete classDataCache[currentClassId];
                     
                     showClassSelectionToast = false;
-                    loadTransactions('borrow');
-                    loadTransactions('return');
                     loadClassData(currentClassId);
-                    loadPengembalianChecklist();
                     
                     transactionForm.reset();
                     $('#searchSiswaReturn').val('');
@@ -1036,7 +1024,6 @@ document.addEventListener('DOMContentLoaded', function() {
         $('#selectedBookId').val('');
         $('#uidInputSection').hide();
         $('#searchSiswaReturn').val('');
-        isFormSubmitting = false;
     });
 
     function filterBorrowingsTable() {

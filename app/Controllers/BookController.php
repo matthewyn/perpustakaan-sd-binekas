@@ -3,7 +3,6 @@
 namespace App\Controllers;
 
 use CodeIgniter\Controller;
-use App\Libraries\GenreCache;
 use App\Traits\BookTrait;
 
 ini_set("max_execution_time", 1000);
@@ -12,18 +11,17 @@ ini_set("memory_limit", "512M");
 class BookController extends Controller
 {
     use BookTrait;
+    use \App\Traits\BookInputValidation;
     private $supabaseUrl;
     private $supabaseKey;
     private $perPage = 10;
     private $cache;
-    private $genreCache;
 
     public function __construct()
     {
         $this->supabaseUrl = getenv("SUPABASE_URL");
         $this->supabaseKey = getenv("SUPABASE_SERVICE_ROLE_KEY") ?: getenv("SUPABASE_API_KEY");
         $this->cache = \Config\Services::cache();
-        $this->genreCache = new GenreCache();
 
         log_message("info", "=== BookController Initialized ===");
     }
@@ -38,7 +36,9 @@ class BookController extends Controller
         $data = null,
         $queryParams = [],
         $cacheKey = null,
-        $cacheTTL = 24 * 60 * 60
+        $cacheTTL = 24 * 60 * 60,
+        bool $withCount = false,
+        ?int &$totalCount = null
     ) {
         if ($cacheKey && $method === "GET") {
             $cached = $this->cache->get($cacheKey);
@@ -64,13 +64,19 @@ class BookController extends Controller
             "Authorization: Bearer " . $this->supabaseKey,
             "Content-Type: application/json",
             "Accept: application/json",
-            "Prefer: return=representation",
+            "Prefer: " . ($withCount ? "count=exact" : "return=representation"),
         ];
 
         log_message("info", "Supabase Request: " . $method . " " . $url);
 
         $ch = curl_init();
         curl_setopt_array($ch, [
+            CURLOPT_HEADERFUNCTION => static function ($curl, string $header) use (&$totalCount): int {
+                if (preg_match('/^content-range:\s*(?:\d+-\d+|\*)\/(\d+)/i', $header, $matches)) {
+                    $totalCount = (int) $matches[1];
+                }
+                return strlen($header);
+            },
             CURLOPT_URL => $url,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CUSTOMREQUEST => $method,
@@ -94,6 +100,9 @@ class BookController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -116,6 +125,9 @@ class BookController extends Controller
         }
 
         $decoded = json_decode($response, true);
+        if (!is_array($decoded)) {
+            return ["error" => "Invalid Supabase response"];
+        }
 
         if ($cacheKey && $method === "GET" && !isset($decoded["error"])) {
             $this->cache->save($cacheKey, $decoded, $cacheTTL);
@@ -125,82 +137,9 @@ class BookController extends Controller
         return $decoded;
     }
 
-    private function getCountFromSupabase($endpoint, $queryParams = []): int
-    {
-        if (empty($this->supabaseUrl) || empty($this->supabaseKey)) {
-            log_message("error", "Supabase credentials not configured");
-            return 0;
-        }
-
-        $countParams = array_merge($queryParams, [
-            "select" => "id",
-            "limit" => 1,
-        ]);
-
-        $url =
-            rtrim($this->supabaseUrl, "/") .
-            "/rest/v1/" .
-            $endpoint .
-            "?" .
-            http_build_query($countParams);
-
-        $headers = [
-            "apikey: " . $this->supabaseKey,
-            "Authorization: Bearer " . $this->supabaseKey,
-            "Prefer: count=exact",
-        ];
-
-        $ch = curl_init();
-        curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CUSTOMREQUEST => "GET",
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_TIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TCP_KEEPALIVE => 1,
-            CURLOPT_FORBID_REUSE => false,
-            CURLOPT_HEADER => true,
-        ]);
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-        curl_close($ch);
-
-        $headerText = substr($response, 0, $headerSize);
-
-        // Content-Range: 0-9/100  →  total = 100
-        if (
-            ($httpCode === 200 || $httpCode === 206) &&
-            preg_match(
-                "/content-range:\s*\d+-\d+\/(\d+)/i",
-                $headerText,
-                $matches
-            )
-        ) {
-            log_message(
-                "info",
-                "Count retrieved for: " . $endpoint . " = " . $matches[1]
-            );
-            return (int) $matches[1];
-        }
-
-        log_message(
-            "info",
-            "Count request failed for: " .
-                $endpoint .
-                " (HTTP: " .
-                $httpCode .
-                ")"
-        );
-        return 0;
-    }
-
     /**
      * Build Supabase query params from search/genre filters.
-     * Returns params ready to pass to supabaseRequest or getCountFromSupabase.
+     * Returns params ready to pass to supabaseRequest.
      */
     private function buildBookQueryParams(
         string $search,
@@ -235,7 +174,7 @@ class BookController extends Controller
     }
 
     /**
-     * Fetch a paginated page of books plus total count in one call pair.
+     * Fetch books and their exact count in a single Supabase request.
      *
      * @return array{books: array, totalBooks: int, totalPages: int}
      */
@@ -252,9 +191,18 @@ class BookController extends Controller
             $page,
             $selectParams
         );
-        $books = $this->supabaseRequest("GET", "books_view", null, $queryParams);
+        $cacheKey = $this->bookCacheKey('catalog', $queryParams);
+        $cached = $this->cache->get($cacheKey);
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $totalBooks = null;
+        $books = $this->supabaseRequest(
+            "GET", "books_view", null, $queryParams, null, 0, true, $totalBooks
+        );
 
-        if (isset($books["error"])) {
+        $cacheable = is_array($books) && !isset($books["error"]) && $totalBooks !== null;
+        if (!is_array($books) || isset($books["error"])) {
             log_message(
                 "error",
                 "Failed to fetch books: " . print_r($books, true)
@@ -263,28 +211,44 @@ class BookController extends Controller
         }
         $books = $this->normalizeBookRows($books);
 
-        $countParams = $queryParams;
-        unset(
-            $countParams["limit"],
-            $countParams["offset"],
-            $countParams["select"]
-        );
-
-        $totalBooks = $this->getCountFromSupabase("books_view", $countParams);
+        $totalBooks ??= 0;
         $totalPages = max(1, (int) ceil($totalBooks / $this->perPage));
 
-        return compact("books", "totalBooks", "totalPages");
+        $result = compact("books", "totalBooks", "totalPages");
+        if ($cacheable) {
+            $this->cache->save($cacheKey, $result, 60);
+        }
+        return $result;
     }
 
     // =========================================================================
     // Public actions
     // =========================================================================
 
+    private function normalizeCatalogGenres($genres): array
+    {
+        $genres = is_array($genres) ? array_filter($genres, 'is_string') : [];
+        $genres = array_values(array_unique(array_filter(array_map('trim', $genres), static fn($name) => $name !== '')));
+        sort($genres);
+        return $genres;
+    }
+
+    private function catalogFilters(): array
+    {
+        $search = $this->request->getGet("search");
+        $genres = $this->request->getGet("genres");
+        $page = $this->request->getGet("page");
+
+        return [
+            is_string($search) ? trim($search) : "",
+            $this->normalizeCatalogGenres($genres),
+            is_scalar($page) ? max(1, (int) $page) : 1,
+        ];
+    }
+
     public function index()
     {
-        $search = $this->request->getGet("search") ?? "";
-        $selectedGenres = $this->request->getGet("genres") ?? [];
-        $page = max(1, (int) ($this->request->getGet("page") ?? 1));
+        [$search, $selectedGenres, $page] = $this->catalogFilters();
 
         [
             "books" => $books,
@@ -304,12 +268,13 @@ class BookController extends Controller
                 "limit" => 5,
                 "is_test_data" => "eq.false",
             ],
-            "latest_books_5"
+            $this->bookCacheKey('latest'),
+            60
         );
 
         return view("homepage", [
             "booksOnPage" => $books,
-            "latestBooks" => $latestBooks ?? [],
+            "latestBooks" => is_array($latestBooks) && !isset($latestBooks["error"]) ? $latestBooks : [],
             "genres" => $this->getAllGenres(),
             "search" => $search,
             "selectedGenres" => $selectedGenres,
@@ -321,9 +286,7 @@ class BookController extends Controller
 
     public function filter()
     {
-        $search = $this->request->getGet("search") ?? "";
-        $selectedGenres = $this->request->getGet("genres") ?? [];
-        $page = max(1, (int) ($this->request->getGet("page") ?? 1));
+        [$search, $selectedGenres, $page] = $this->catalogFilters();
 
         [
             "books" => $books,
@@ -362,14 +325,63 @@ class BookController extends Controller
         try {
             $json = $this->request->getJSON(true);
 
-            if (!$json) {
+            if (!is_array($json) || $json === []) {
                 return $this->response->setJSON([
                     "success" => false,
                     "message" => "No data received",
                 ]);
             }
 
+            foreach (['judul' => 'Judul', 'pengarang' => 'Penulis', 'kode_sekolah' => 'Kode', 'kategori' => 'Kategori'] as $field => $label) {
+                $json[$field] = $this->normalizeRequiredBookText($json[$field] ?? null);
+                if ($json[$field] === null) {
+                    return $this->response->setStatusCode(422)->setJSON([
+                        'success' => false, 'message' => $label . ' wajib diisi dan tidak boleh hanya berisi spasi.',
+                    ]);
+                }
+            }
+            foreach (['illustrator', 'publisher', 'series', 'isbn', 'ddcNumber', 'gambar', 'sinopsis'] as $field) {
+                if (isset($json[$field]) && !is_string($json[$field])) {
+                    return $this->response->setStatusCode(422)->setJSON([
+                        'success' => false, 'message' => 'Field tidak valid: ' . $field,
+                    ]);
+                }
+            }
+            if (!$this->isPositiveInteger($json['quantity'] ?? null)) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'Quantity harus berupa bilangan bulat minimal 1, tanpa desimal.',
+                ]);
+            }
+            $json['ddcNumber'] = trim($json['ddcNumber'] ?? '');
+            if (!$this->isValidDdcNumber($json['ddcNumber'])) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'DDC Number hanya boleh berisi angka dengan titik desimal opsional (contoh: 398.2), tanpa huruf.',
+                ]);
+            }
+            $json['gambar'] = trim($json['gambar'] ?? '');
+            if (!$this->isValidImageLink($json['gambar'])) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'URL gambar harus diawali dengan https:// atau dikosongkan.',
+                ]);
+            }
+            $uid = $json['rfid_uid'] ?? null;
+            if (!is_string($uid) || preg_match('/\A[0-9]{10}\z/', trim($uid)) !== 1) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'UID buku wajib terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.',
+                ]);
+            }
+            $json['rfid_uid'] = trim($uid);
+            $request = fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params);
+            $error = \App\Libraries\BookUidValidator::validate([$json['rfid_uid']], null, $request)
+                ?? \App\Libraries\BookCodeValidator::validate($json['kode_sekolah'], null, $request);
+            if ($error !== null) {
+                return $this->response->setStatusCode($error['status'])->setJSON([
+                    'success' => false, 'message' => $error['message'],
+                ]);
+            }
+
             $bookData = [
+                "_retry_school_code" => true,
                 "uid" => $json["rfid_uid"] ?? "",
                 "code" => $json["kode_sekolah"] ?? "",
                 "title" => $json["judul"] ?? "",
@@ -389,18 +401,14 @@ class BookController extends Controller
             $result = $this->createNormalizedBook($bookData);
 
             if (isset($result["error"])) {
-                return $this->response->setJSON([
+                $conflict = \App\Libraries\BookDatabaseError::conflict($result);
+                return $this->response->setStatusCode($conflict !== null ? 409 : 502)->setJSON([
                     "success" => false,
-                    "message" => "Gagal menambahkan buku: " . $result["error"],
+                    "message" => \App\Libraries\BookDatabaseError::message($result),
+                    "conflict" => $conflict,
                 ]);
             }
 
-            $this->cache->delete("latest_books_5");
-            $this->invalidateBooksCache(['select' => 'id,title,quantity,is_one_day_book']);
-            $this->invalidateBooksCache(['select' => 'id,title']);
-            $this->invalidateBooksCache(['select' => 'code']);
-            $this->invalidateBooksCache([]);
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
             return $this->response->setJSON([
                 "success" => true,
@@ -414,60 +422,6 @@ class BookController extends Controller
                 "message" => "Terjadi kesalahan: " . $e->getMessage(),
             ]);
         }
-    }
-
-    public function edit()
-    {
-        $originalTitle = $this->request->getPost("originalTitle");
-
-        $books = $this->supabaseRequest("GET", "books_view", null, [
-            "title" => "eq." . $originalTitle,
-            "is_test_data" => "eq.false",
-            "limit" => 1,
-        ]);
-
-        if (isset($books["error"]) || empty($books)) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Book not found",
-            ]);
-        }
-
-        $book = $books[0];
-        $bookId = $book["id"];
-
-        $image = $this->request->getFile("image");
-        $imageName = $book["image"] ?? "";
-        if ($image && $image->isValid() && !$image->hasMoved()) {
-            $imageName = $image->getRandomName();
-            $image->move(FCPATH . "uploads", $imageName);
-        }
-
-        $updateData = [
-            "title" => $this->request->getPost("title"),
-            "author" => $this->request->getPost("author"),
-            "illustrator" => $this->request->getPost("illustrator"),
-            "publisher" => $this->request->getPost("publisher"),
-            "series" => $this->request->getPost("series"),
-            "genre" => $this->request->getPost("genre"),
-            "quantity" => (int) $this->request->getPost("quantity"),
-            "notes" => $this->request->getPost("notes"),
-            "image" => $imageName,
-        ];
-
-        $result = $this->updateNormalizedBook((int) $bookId, $updateData);
-
-        if (isset($result["error"])) {
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Failed to update book",
-            ]);
-        }
-
-        return $this->response->setJSON([
-            "success" => true,
-            "message" => "Book updated successfully",
-        ]);
     }
 
     public function detail()
@@ -522,7 +476,7 @@ class BookController extends Controller
     public function searchBooks()
     {
         $search = trim($this->request->getGet("search") ?? "");
-        $limit = max(1, (int) ($this->request->getGet("limit") ?? 20));
+        $limit = min(100, max(1, (int) ($this->request->getGet("limit") ?? 20)));
 
         if ($search === "") {
             return $this->response->setJSON([
@@ -539,7 +493,10 @@ class BookController extends Controller
             "limit" => $limit,
         ];
 
-        $books = $this->supabaseRequest("GET", "books_view", null, $queryParams);
+        $books = $this->supabaseRequest(
+            "GET", "books_view", null, $queryParams,
+            $this->bookCacheKey('autocomplete', $queryParams), 60
+        );
 
         if (is_array($books) && !isset($books["error"])) {
             return $this->response->setJSON([
@@ -555,81 +512,15 @@ class BookController extends Controller
         ]);
     }
 
-    public function uploadImage()
-    {
-        $file = $this->request->getFile("gambar");
-        if (!$file || !$file->isValid()) {
-            return $this->response->setJSON(["success" => false]);
-        }
-
-        $fileName = $file->getRandomName();
-        $file->move(FCPATH . "uploads", $fileName);
-
-        return $this->response->setJSON([
-            "success" => true,
-            "imageUrl" => base_url("uploads/" . $fileName),
-        ]);
-    }
-
     // =========================================================================
     // Private helpers
     // =========================================================================
 
     private function generateKodeSekolah(): string
     {
-        $currentYear = date("Y");
-        $currentMonth = (int) date("n");
-
-        $romanMonths = [
-            1 => "I",
-            2 => "II",
-            3 => "III",
-            4 => "IV",
-            5 => "V",
-            6 => "VI",
-            7 => "VII",
-            8 => "VIII",
-            9 => "IX",
-            10 => "X",
-            11 => "XI",
-            12 => "XII",
-        ];
-
-        $allBooks = $this->fetchAllBooks(["select" => "code"]);
-        $maxNumber = 0;
-
-        foreach ((array) $allBooks as $book) {
-            if (empty($book["code"])) {
-                continue;
-            }
-            $parts = explode("/", $book["code"]);
-            if (count($parts) >= 4 && (int) $parts[3] === (int) $currentYear) {
-                $maxNumber = max($maxNumber, (int) $parts[0]);
-            }
-        }
-
-        log_message(
-            "info",
-            "generateKodeSekolah - year: {$currentYear}, next: " .
-                ($maxNumber + 1)
-        );
-
-        return sprintf(
-            "%03d/YCB-CB/%s/%s",
-            $maxNumber + 1,
-            $romanMonths[$currentMonth],
-            $currentYear
+        return \App\Libraries\SchoolCodeGenerator::generate(
+            fn(array $params) => $this->supabaseRequest('GET', 'books', null, $params)
         );
     }
 
-    private function getGenres(array $books = []): array
-    {
-        if (!empty($books)) {
-            $genres = array_unique(array_filter(array_column($books, "genre")));
-            sort($genres);
-            return array_values($genres);
-        }
-
-        return $this->getAllGenres();
-    }
 }

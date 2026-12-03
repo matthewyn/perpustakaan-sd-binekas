@@ -61,6 +61,9 @@ class AutomateTransactionController extends Controller
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        // Even an ambiguous transport failure may have committed a write.
+        \App\Libraries\ClassLoanData::invalidateWrite($this->cache, $method, $endpoint);
+
         $error = curl_error($ch);
         curl_close($ch);
 
@@ -226,7 +229,6 @@ class AutomateTransactionController extends Controller
                     "trust_score" => $newTrustScore,
                 ]);
 
-                $this->cache->delete("book_borrowers_" . $bookData["id"]);
                 $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
                 return $this->response->setJSON([
@@ -285,7 +287,6 @@ class AutomateTransactionController extends Controller
                 ]);
             }
 
-            $this->cache->delete("book_borrowers_" . $bookData["id"]);
             $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
             return $this->response->setJSON([
