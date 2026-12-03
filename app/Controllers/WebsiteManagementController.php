@@ -103,6 +103,33 @@ class WebsiteManagementController extends Controller
         }
 
         $siteName = $this->request->getPost('site_name');
+        $siteName = is_string($siteName)
+            ? preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $siteName)
+            : null;
+        if ($siteName === null || $siteName === '') {
+            return $this->response->setStatusCode(422)->setJSON([
+                'success' => false,
+                'message' => 'Nama website wajib diisi dan tidak boleh hanya berisi spasi.',
+            ]);
+        }
+
+        // Validate every selected file before database writes or file changes.
+        $imageFields = [
+            'navbar_logo' => 'Logo Navbar',
+            'homepage_logo' => 'Logo Homepage',
+            'login_background_image' => 'Background Login',
+        ];
+        $uploads = [];
+        foreach ($imageFields as $field => $label) {
+            $file = $this->request->getFile($field);
+            $error = \App\Libraries\WebsiteImageValidator::validate($file);
+            if ($error !== null) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => $label . ': ' . $error,
+                ]);
+            }
+            if ($file !== null && $file->getError() !== UPLOAD_ERR_NO_FILE) $uploads[$field] = $file;
+        }
 
         // Get the ID of the first record FIRST
         $config = $this->supabaseRequest('GET', $this->table, null, [
@@ -121,26 +148,21 @@ class WebsiteManagementController extends Controller
 
         // Handle image uploads
         $images = [];
-        $imageFields = ['navbar_logo', 'homepage_logo', 'login_background_image'];
 
-        foreach ($imageFields as $field) {
-            $file = $this->request->getFile($field);
-            
-            if ($file && $file->isValid() && !$file->hasMoved()) {
-                // Delete old file if exists
-                $fullConfig = $this->supabaseRequest('GET', $this->table, null, ['limit' => 1]);
-                if (is_array($fullConfig) && isset($fullConfig[0][$field]) && !empty($fullConfig[0][$field])) {
-                    $oldFile = FCPATH . $fullConfig[0][$field];
-                    if (file_exists($oldFile)) {
-                        unlink($oldFile);
-                    }
+        foreach ($uploads as $field => $file) {
+            // Delete old file if exists
+            $fullConfig = $this->supabaseRequest('GET', $this->table, null, ['limit' => 1]);
+            if (is_array($fullConfig) && isset($fullConfig[0][$field]) && !empty($fullConfig[0][$field])) {
+                $oldFile = FCPATH . $fullConfig[0][$field];
+                if (file_exists($oldFile)) {
+                    unlink($oldFile);
                 }
-
-                // Save new file
-                $newName = $field . '_' . time() . '.' . $file->getExtension();
-                $file->move(FCPATH . 'uploads', $newName);
-                $images[$field] = '/uploads/' . $newName;
             }
+
+            // Save new file
+            $newName = $field . '_' . time() . '.' . $file->getExtension();
+            $file->move(FCPATH . 'uploads', $newName);
+            $images[$field] = '/uploads/' . $newName;
         }
 
         $updateData = [
