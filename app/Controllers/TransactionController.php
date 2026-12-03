@@ -306,7 +306,6 @@ class TransactionController extends Controller
                 ]);
             }
 
-            $this->cache->delete("book_borrowers_" . $bookId);
             $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
             return $this->response->setJSON([
@@ -439,7 +438,6 @@ class TransactionController extends Controller
                     "trust_score" => $newTrustScore,
                 ]);
 
-                $this->cache->delete("book_borrowers_" . $bookId);
                 $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
                 $processedCount++;

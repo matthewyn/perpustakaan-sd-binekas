@@ -247,7 +247,6 @@ class ClassTransactionController extends Controller
 
             // Clear cache
 
-            $this->cache->delete("book_borrowers_" . $bookId);
             $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
             return $this->response->setJSON([
@@ -372,7 +371,6 @@ class ClassTransactionController extends Controller
                     continue;
                 }
 
-                $this->cache->delete("book_borrowers_" . $bookId);
                 // Update borrow status
                 $updated = $this->supabaseRequest(
                     "PATCH",

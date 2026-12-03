@@ -229,7 +229,6 @@ class AutomateTransactionController extends Controller
                     "trust_score" => $newTrustScore,
                 ]);
 
-                $this->cache->delete("book_borrowers_" . $bookData["id"]);
                 $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
                 return $this->response->setJSON([
@@ -288,7 +287,6 @@ class AutomateTransactionController extends Controller
                 ]);
             }
 
-            $this->cache->delete("book_borrowers_" . $bookData["id"]);
             $this->invalidateBooksCache(["order" => "created_at.desc"]);
 
             return $this->response->setJSON([

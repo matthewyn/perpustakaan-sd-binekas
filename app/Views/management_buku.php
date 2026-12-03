@@ -86,9 +86,6 @@
     </nav>
 
     <div class="d-flex justify-content-end gap-2 mt-4">
-        <button type="button" id="managementTambahBuku" class="btn btn-primary btn-mobile-md" data-bs-toggle="modal" data-bs-target="#managementAddBookModal">
-            <i class="bi bi-plus"></i> Tambah Buku
-        </button>
         <button type="button" class="btn btn-secondary" data-bs-toggle="modal" data-bs-target="#importModal">
             <i class="bi bi-file-earmark-arrow-up"></i> Import JSON
         </button>
@@ -168,7 +165,6 @@
     </div>
 </div>
 
-<?= $this->include("partials/management_add_book") ?>
 
 <!-- ===== EDIT MODAL ===== -->
 <div class="modal fade" id="editModal" tabindex="-1" aria-hidden="true">
@@ -259,21 +255,21 @@
             </div>
             <div class="col">
                 <label for="ddcNumber" class="form-label">DDC Number</label>
-                <input type="text" name="ddcNumber" class="form-control" id="ddcNumber">
+                <input type="text" name="ddcNumber" class="form-control" id="ddcNumber" inputmode="decimal" pattern="[0-9]+([.][0-9]+)?" title="DDC Number hanya boleh berisi angka dengan titik desimal opsional, tanpa huruf (contoh: 398.2).">
             </div>
             <div class="col">
                 <label for="year" class="form-label">Tahun</label>
-                <input type="number" name="year" class="form-control" id="year">
+                <input type="number" name="year" class="form-control" id="year" min="1" step="1" required title="Tahun harus berupa bilangan bulat lebih dari 0, tanpa huruf atau desimal.">
             </div>
             <div class="col">
                 <label for="quantity" class="form-label required">Quantity</label>
-                <input type="number" name="quantity" class="form-control" id="quantity" min="1" value="1" required>
+                <input type="number" name="quantity" class="form-control" id="quantity" min="1" step="1" value="1" required>
             </div>
         </div>
 
         <div class="mb-3">
             <label class="form-label required">Gambar (URL)</label>
-            <input type="text" name="image" class="form-control" id="imageLink" placeholder="Paste image URL here">
+            <input type="text" name="image" class="form-control" id="imageLink" pattern="https://.*" title="URL gambar harus diawali dengan https:// atau dikosongkan." placeholder="https://example.com/image.jpg">
             <small class="text-muted" id="currentImageText"></small>
         </div>
 
@@ -301,10 +297,6 @@
                 <div class="form-check form-switch">
                     <input class="form-check-input" type="checkbox" role="switch" id="isOneDayBook" name="isOneDayBook">
                     <label class="form-check-label" for="isOneDayBook">Buku 1 Hari</label>
-                </div>
-                <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" role="switch" id="available" name="available">
-                    <label class="form-check-label" for="available">Tersedia</label>
                 </div>
             </div>
         </div>
@@ -518,6 +510,19 @@ document.addEventListener("DOMContentLoaded", function() {
     const bukuForm = document.getElementById('bukuForm');
     const editModal = new bootstrap.Modal(document.getElementById('editModal'));
 
+    const bookRows = Array.from(tableBody.querySelectorAll('tr[data-book]'));
+    const rowBooks = new WeakMap(bookRows.map(row => [row, JSON.parse(row.dataset.book)]));
+    const rowText = new WeakMap(bookRows.map(row => [row,
+        Array.from(row.children, cell => cell.textContent.trim().toLowerCase())
+    ]));
+    let savingBook = false;
+    let borrowerRequest = null;
+    const detailElement = document.getElementById('exampleModal');
+    const detailModal = bootstrap.Modal.getOrCreateInstance(detailElement);
+    detailElement.addEventListener('hidden.bs.modal', () => {
+        if (borrowerRequest) borrowerRequest.abort();
+    });
+
     let sortState = {
         column: null,
         direction: 'asc'
@@ -571,8 +576,8 @@ document.addEventListener("DOMContentLoaded", function() {
         const columnIndex = columnHeaders[column];
 
         return rows.sort((rowA, rowB) => {
-            let valueA = rowA.children[columnIndex]?.textContent.trim() || '';
-            let valueB = rowB.children[columnIndex]?.textContent.trim() || '';
+            let valueA = rowText.get(rowA)[columnIndex] || '';
+            let valueB = rowText.get(rowB)[columnIndex] || '';
 
             if (!isNaN(valueA) && valueA !== '') valueA = parseFloat(valueA);
             if (!isNaN(valueB) && valueB !== '') valueB = parseFloat(valueB);
@@ -599,6 +604,10 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     async function submitBookEdit(bookData) {
+        if (savingBook) return;
+        savingBook = true;
+        const submitButton = document.getElementById('submitBukuBtn');
+        submitButton.disabled = true;
         try {
             const editId = document.getElementById('editId').value;
 
@@ -615,12 +624,10 @@ document.addEventListener("DOMContentLoaded", function() {
                 body: JSON.stringify(bookData)
             });
 
-            if (!response.ok) {
-                const errorText = await response.text();
-                throw new Error(`Server error: ${response.status} - ${errorText}`);
+            const data = await response.json().catch(() => null);
+            if (!response.ok || !data) {
+                throw new Error(data?.message || `Server error: ${response.status}`);
             }
-
-            const data = await response.json();
 
             if (data.success) {
                 editModal.hide();
@@ -632,6 +639,9 @@ document.addEventListener("DOMContentLoaded", function() {
 
         } catch (error) {
             showToast('Terjadi kesalahan saat mengupdate buku: ' + error.message, 'error');
+        } finally {
+            savingBook = false;
+            submitButton.disabled = false;
         }
     }
 
@@ -640,7 +650,7 @@ document.addEventListener("DOMContentLoaded", function() {
         const inputGroup = document.createElement('div');
         inputGroup.className = 'input-group mb-2';
         inputGroup.innerHTML = `
-            <input type="text" name="uid[]" class="form-control" placeholder="Masukkan UID">
+            <input type="text" name="uid[]" class="form-control" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" title="UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." placeholder="Masukkan UID">
             <button class="btn btn-outline-danger" type="button" onclick="this.parentElement.remove()">
                 <i class="bi bi-trash"></i>
             </button>
@@ -652,7 +662,7 @@ document.addEventListener("DOMContentLoaded", function() {
         btn.addEventListener('click', function(e) {
             e.stopPropagation();
             const tr = btn.closest('tr');
-            const book = JSON.parse(tr.getAttribute('data-book'));
+            const book = rowBooks.get(tr);
             resetForm();
 
             bukuForm.querySelector('[name="code"]').value = book.code || '';
@@ -669,7 +679,6 @@ document.addEventListener("DOMContentLoaded", function() {
             bukuForm.querySelector('[name="quantity"]').value = book.quantity || 1;
 
             document.getElementById('isOneDayBook').checked = book.is_one_day_book || false;
-            document.getElementById('available').checked = book.available !== false;
 
             if (book.image) {
                 document.getElementById('imageLink').value = book.image;
@@ -689,7 +698,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 const inputGroup = document.createElement('div');
                 inputGroup.className = 'input-group mb-2';
                 inputGroup.innerHTML = `
-                    <input type="text" name="uid[]" class="form-control" placeholder="Masukkan UID" value="${uid}">
+                    <input type="text" name="uid[]" class="form-control" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" title="UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." placeholder="Masukkan UID" value="${uid}">
                     <button class="btn btn-outline-danger" type="button" onclick="this.parentElement.remove()">
                         <i class="bi bi-trash"></i>
                     </button>
@@ -707,30 +716,60 @@ document.addEventListener("DOMContentLoaded", function() {
         e.preventDefault();
 
         const bookData = {
-            code:          bukuForm.querySelector('[name="code"]').value,
-            uid:           Array.from(bukuForm.querySelectorAll('[name="uid[]"]')).map(el => el.value).filter(v => v),
-            title:         bukuForm.querySelector('[name="title"]').value,
-            author:        bukuForm.querySelector('[name="author"]').value,
+            code:          bukuForm.querySelector('[name="code"]').value.trim(),
+            uid:           Array.from(bukuForm.querySelectorAll('[name="uid[]"]')).map(el => el.value.trim()).filter(v => v),
+            title:         bukuForm.querySelector('[name="title"]').value.trim(),
+            author:        bukuForm.querySelector('[name="author"]').value.trim(),
             illustrator:   bukuForm.querySelector('[name="illustrator"]').value,
             publisher:     bukuForm.querySelector('[name="publisher"]').value,
             series:        bukuForm.querySelector('[name="series"]').value,
             genre:         bukuForm.querySelector('[name="genre"]').value,
             isbn:          bukuForm.querySelector('[name="isbn"]').value,
-            ddcNumber:     bukuForm.querySelector('[name="ddcNumber"]').value,
-            year:          bukuForm.querySelector('[name="year"]').value,
-            quantity:      bukuForm.querySelector('[name="quantity"]').value,
+            ddcNumber:     bukuForm.querySelector('[name="ddcNumber"]').value.trim(),
+            year:          bukuForm.querySelector('[name="year"]').value.trim(),
+            quantity:      bukuForm.querySelector('[name="quantity"]').value.trim(),
             synopsis:      bukuForm.querySelector('[name="synopsis"]').value,
-            image:         document.getElementById('imageLink').value || '',
-            is_one_day_book: document.getElementById('isOneDayBook').checked,
-            available:     document.getElementById('available').checked
+            image:         document.getElementById('imageLink').value.trim(),
+            is_one_day_book: document.getElementById('isOneDayBook').checked
         };
 
-        if (!bookData.code)  { showToast('Kode harus diisi!', 'error');      return; }
-        if (!bookData.title) { showToast('Judul harus diisi!', 'error');      return; }
-        if (!bookData.author){ showToast('Pengarang harus diisi!', 'error');  return; }
+        if (!bookData.code)  { showToast('Kode wajib diisi dan tidak boleh hanya berisi spasi.', 'error');      return; }
+        if (!bookData.title) { showToast('Judul wajib diisi dan tidak boleh hanya berisi spasi.', 'error');      return; }
+        if (!bookData.author){ showToast('Penulis wajib diisi dan tidak boleh hanya berisi spasi.', 'error');  return; }
         if (!bookData.genre) { showToast('Genre harus dipilih!', 'error');    return; }
-        if (!bookData.quantity || bookData.quantity < 1) { showToast('Quantity harus lebih dari 0!', 'error'); return; }
-        if (bookData.uid.length === 0) { showToast('Setidaknya satu UID harus diisi!', 'error'); return; }
+        if (bookData.ddcNumber !== '' && !/^[0-9]+(?:\.[0-9]+)?$/.test(bookData.ddcNumber)) {
+            showToast('DDC Number hanya boleh berisi angka dengan titik desimal opsional (contoh: 398.2), tanpa huruf.', 'error');
+            bukuForm.querySelector('[name="ddcNumber"]').focus();
+            return;
+        }
+        if (!/^[0-9]+$/.test(bookData.year) || !Number.isSafeInteger(Number(bookData.year)) || Number(bookData.year) <= 0) {
+            showToast('Tahun harus berupa bilangan bulat lebih dari 0, tanpa huruf atau desimal.', 'error');
+            bukuForm.querySelector('[name="year"]').focus();
+            return;
+        }
+        if (!/^[0-9]+$/.test(bookData.quantity) || !Number.isSafeInteger(Number(bookData.quantity)) || Number(bookData.quantity) < 1) {
+            showToast('Quantity harus berupa bilangan bulat minimal 1, tanpa desimal.', 'error');
+            bukuForm.querySelector('[name="quantity"]').focus();
+            return;
+        }
+        if (bookData.image !== '' && !bookData.image.startsWith('https://')) {
+            showToast('URL gambar harus diawali dengan https:// atau dikosongkan.', 'error');
+            document.getElementById('imageLink').focus();
+            return;
+        }
+        if (bookData.uid.length === 0) {
+            showToast('Setidaknya satu UID buku wajib diisi.', 'error');
+            document.getElementById('uidContainer').querySelector('input')?.focus();
+            return;
+        }
+        if (bookData.uid.some(uid => !/^[0-9]{10}$/.test(uid))) {
+            showToast('Setiap UID harus terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.', 'error');
+            return;
+        }
+        if (new Set(bookData.uid).size !== bookData.uid.length) {
+            showToast('UID yang sama tidak boleh dimasukkan lebih dari satu kali.', 'error');
+            return;
+        }
 
         submitBookEdit(bookData);
     });
@@ -738,6 +777,9 @@ document.addEventListener("DOMContentLoaded", function() {
     // ===== DETAIL MODAL =====
 
     function openDetailModal(book) {
+        if (borrowerRequest) borrowerRequest.abort();
+        const request = new AbortController();
+        borrowerRequest = request;
         const loadingSpinner = document.getElementById('loadingSpinner');
         loadingSpinner.style.display = 'block';
         document.getElementById('borrowersSection').style.display = 'none';
@@ -761,9 +803,10 @@ document.addEventListener("DOMContentLoaded", function() {
             document.getElementById('synopsisSection').style.display = 'block';
         }
 
-        fetch("<?= base_url("management-buku/get-book-borrowers") ?>?book_id=" + book.id)
+        fetch("<?= base_url("management-buku/get-book-borrowers") ?>?book_id=" + book.id, { signal: request.signal })
             .then(response => response.json())
             .then(data => {
+                if (request !== borrowerRequest || request.signal.aborted) return;
                 loadingSpinner.style.display = 'none';
 
                 if (data.error) {
@@ -813,12 +856,13 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
             })
             .catch(err => {
+                if (err.name === 'AbortError' || request !== borrowerRequest) return;
                 loadingSpinner.style.display = 'none';
                 console.error('Error fetching borrowers:', err);
                 showToast('Terjadi kesalahan memuat data peminjam', 'error');
             });
 
-        new bootstrap.Modal(document.getElementById('exampleModal')).show();
+        detailModal.show();
     }
 
     // ===== TABLE INTERACTIONS =====
@@ -826,14 +870,14 @@ document.addEventListener("DOMContentLoaded", function() {
     document.querySelectorAll('.btn-detail-buku').forEach(function(btn) {
         btn.addEventListener('click', function(e) {
             e.stopPropagation();
-            const book = JSON.parse(btn.closest('tr').getAttribute('data-book'));
+            const book = rowBooks.get(btn.closest('tr'));
             openDetailModal(book);
         });
     });
 
-    document.querySelectorAll('#bukuTableBody tr').forEach(function(row) {
+    bookRows.forEach(function(row) {
         row.addEventListener('dblclick', function() {
-            openDetailModal(JSON.parse(row.getAttribute('data-book')));
+            openDetailModal(rowBooks.get(row));
         });
     });
 
@@ -902,27 +946,28 @@ document.addEventListener("DOMContentLoaded", function() {
         paginationContainer.appendChild(createPageItem('Next', currentPage + 1, currentPage === pages));
     }
 
+    let filteredRows = bookRows;
+    let lastFilter = null;
     function filterTable() {
         const query = searchInput.value.toLowerCase();
-        let rows = Array.from(tableBody.querySelectorAll('tr'));
-
-        const filtered = rows.filter(row => {
-            const code  = row.children[1]?.textContent.toLowerCase() || '';
-            const title = row.children[2]?.textContent.toLowerCase() || '';
-            return code.includes(query) || title.includes(query);
-        });
-
-        if (sortState.column) {
-            sortRows(filtered, sortState.column, sortState.direction);
+        const signature = JSON.stringify([query, sortState.column, sortState.direction]);
+        if (signature !== lastFilter) {
+            filteredRows = bookRows.filter(row => {
+                const cells = rowText.get(row);
+                return cells[1].includes(query) || cells[2].includes(query);
+            });
+            if (sortState.column) sortRows(filteredRows, sortState.column, sortState.direction);
+            // Reorder the DOM as well as the array so the visible table reflects sorting.
+            const fragment = document.createDocumentFragment();
+            filteredRows.forEach(row => fragment.appendChild(row));
+            tableBody.appendChild(fragment);
+            lastFilter = signature;
         }
-
-        rows.forEach(row => row.style.display = 'none');
-
+        currentPage = Math.max(1, Math.min(currentPage, Math.ceil(filteredRows.length / rowsPerPage) || 1));
+        bookRows.forEach(row => row.style.display = 'none');
         const start = (currentPage - 1) * rowsPerPage;
-        const end = start + rowsPerPage;
-        filtered.slice(start, end).forEach(row => row.style.display = '');
-
-        renderPagination(filtered.length);
+        filteredRows.slice(start, start + rowsPerPage).forEach(row => row.style.display = '');
+        renderPagination(filteredRows.length);
     }
 
     searchInput.addEventListener('input', () => { currentPage = 1; filterTable(); });
@@ -936,6 +981,14 @@ document.addEventListener("DOMContentLoaded", function() {
 <script>
     document.addEventListener("DOMContentLoaded", function() {
         showToast("<?= esc(session()->getFlashdata("message"), "js") ?>");
+    });
+</script>
+<?php endif; ?>
+
+<?php if ($errorMessage = session()->getFlashdata("error")): ?>
+<script>
+    document.addEventListener("DOMContentLoaded", function() {
+        window.alert(<?= json_encode($errorMessage, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
     });
 </script>
 <?php endif; ?>
