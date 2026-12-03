@@ -18,7 +18,7 @@ final class BookUidValidator
     }
 
     /** Check every copy, including inactive copies which still reserve a UID. */
-    public static function validate($values, int $bookId, callable $request): ?array
+    public static function validate($values, ?int $bookId, callable $request): ?array
     {
         $uids = self::normalize($values);
         if ($uids === null) return ['status' => 422, 'message' => 'Daftar UID tidak valid. UID harus berupa teks berisi tepat 10 digit angka.'];
@@ -32,10 +32,9 @@ final class BookUidValidator
             return ['status' => 422, 'message' => 'UID yang sama tidak boleh dimasukkan lebih dari satu kali.'];
         }
         foreach (array_chunk($uids, 100) as $chunk) {
-            $existing = $request('GET', 'book_copies', null, [
-                'uid' => 'in.(' . implode(',', $chunk) . ')', 'book_id' => 'neq.' . $bookId,
-                'select' => 'uid', 'limit' => 1,
-            ]);
+            $params = ['uid' => 'in.(' . implode(',', $chunk) . ')', 'select' => 'uid', 'limit' => 1];
+            if ($bookId !== null) $params['book_id'] = 'neq.' . $bookId;
+            $existing = $request('GET', 'book_copies', null, $params);
             if (!is_array($existing) || isset($existing['error'])) {
                 return ['status' => 503, 'message' => 'UID belum dapat diperiksa. Silakan coba lagi.'];
             }

@@ -121,7 +121,7 @@ if (!is_array($selectedGenres ?? null)) {
                 <span class="badge bg-info">Auto/Manual</span>
               </label>
               <div class="input-group">
-                <input type="text" class="form-control form-control-mobile" id="kode_sekolah" placeholder="Auto-generate atau ketik manual">
+                <input type="text" class="form-control form-control-mobile" id="kode_sekolah" required placeholder="Auto-generate atau ketik manual">
                 <button class="btn btn-outline-secondary" type="button" id="generateKodeBtn" title="Generate Kode Baru">
                   <i class="bi bi-arrow-clockwise"></i> Auto
                 </button>
@@ -133,11 +133,11 @@ if (!is_array($selectedGenres ?? null)) {
           <div class="row mb-3">
             <div class="col">
               <label for="judul" class="form-label required text-mobile-sm">Judul</label>
-              <input type="text" class="form-control form-control-mobile" id="judul">
+              <input type="text" class="form-control form-control-mobile" id="judul" required>
             </div>
             <div class="col">
               <label for="pengarang" class="form-label required text-mobile-sm">Pengarang</label>
-              <input type="text" class="form-control form-control-mobile" id="pengarang">
+              <input type="text" class="form-control form-control-mobile" id="pengarang" required>
             </div>
           </div>
 
@@ -175,7 +175,7 @@ if (!is_array($selectedGenres ?? null)) {
             </div>
             <div class="col">
               <label for="ddcNumber" class="form-label text-mobile-sm">DDC Number</label>
-              <input type="text" class="form-control form-control-mobile" id="ddcNumber" placeholder="">
+              <input type="text" class="form-control form-control-mobile" id="ddcNumber" inputmode="decimal" pattern="[0-9]+([.][0-9]+)?" title="DDC Number hanya boleh berisi angka dengan titik desimal opsional, tanpa huruf (contoh: 398.2)." placeholder="">
             </div>
           </div>
 
@@ -203,7 +203,7 @@ if (!is_array($selectedGenres ?? null)) {
               <div class="tab-content" id="imageInputTabContent">
                 <div class="tab-pane fade show active" id="url-panel" role="tabpanel">
                   <div class="input-group">
-                    <input type="text" class="form-control form-control-mobile" id="gambarLink" placeholder="Paste image URL here">
+                    <input type="text" class="form-control form-control-mobile" id="gambarLink" pattern="https://.*" title="URL gambar harus diawali dengan https:// atau dikosongkan." placeholder="https://example.com/image.jpg">
                     <button class="btn btn-primary" type="button" id="analyzeBtn">
                       <i class="bi bi-search"></i> Analyze
                     </button>
@@ -240,7 +240,7 @@ if (!is_array($selectedGenres ?? null)) {
             </div>
             <div class="col">
               <label for="quantity" class="form-label required text-mobile-sm">Quantity</label>
-              <input type="number" class="form-control form-control-mobile" id="quantity" value="1">
+              <input type="number" class="form-control form-control-mobile" id="quantity" min="1" step="1" value="1" required>
             </div>
           </div>
           <div class="mb-3">
@@ -280,7 +280,7 @@ if (!is_array($selectedGenres ?? null)) {
           <input 
             type="text" 
             class="form-control form-control-lg text-center" 
-            id="rfid_uid_confirm" 
+            id="rfid_uid_confirm" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" required title="UID buku wajib terdiri dari tepat 10 digit angka, tanpa huruf atau desimal." 
             placeholder="Scan atau ketik RFID UID" 
             autocomplete="off"
             style="letter-spacing: 2px; font-family: monospace;">
@@ -382,6 +382,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const data = await uploadResponse.json();
 
+      if (typeof data.secure_url !== 'string' || !data.secure_url.startsWith('https://')) {
+        throw new Error('URL gambar hasil unggahan harus diawali dengan https://.');
+      }
       return data.secure_url;
 
     } catch (error) {
@@ -471,8 +474,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     const rfidValue = rfidInput.value.trim();
-    if (!rfidValue) {
-      alert('⚠️ RFID UID harus diisi!');
+    if (!/^[0-9]{10}$/.test(rfidValue)) {
+      alert('UID buku wajib terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.');
       rfidInput.focus();
       return;
     }
@@ -720,6 +723,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function analyzeImage(imageData, type) {
+    if (type === 'url' && !imageData.startsWith('https://')) {
+      alert('URL gambar harus diawali dengan https://.');
+      $('#gambarLink').focus();
+      return;
+    }
     const analyzeBtn = document.getElementById('analyzeBtn');
     const analyzeUploadBtn = document.getElementById('analyzeUploadBtn');
     const originalText = analyzeBtn.innerHTML;
@@ -872,34 +880,34 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function handleBookAdd() {
     const bookData = {
-      kode_sekolah: $('#kode_sekolah').val() || '',
-      judul: $('#judul').val() || '',
-      pengarang: $('#pengarang').val() || '',
+      kode_sekolah: ($('#kode_sekolah').val() || '').trim(),
+      judul: ($('#judul').val() || '').trim(),
+      pengarang: ($('#pengarang').val() || '').trim(),
       illustrator: $('#illustrator').val() || '',
       publisher: $('#publisher').val() || '',
       series: $('#series').val() || '',
-      kategori: $('#kategori').val() || '',
+      kategori: ($('#kategori').val() || '').trim(),
       isbn: $('#isbn').val() || '',
-      ddcNumber: $('#ddcNumber').val() || '',
-      gambar: capturedImageData || $('#gambarLink').val() || '',
-      quantity: $('#quantity').val(),
+      ddcNumber: ($('#ddcNumber').val() || '').trim(),
+      gambar: capturedImageData || ($('#gambarLink').val() || '').trim(),
+      quantity: ($('#quantity').val() || '').trim(),
       sinopsis: $('#sinopsis').val() || ''
     };
 
     if (!bookData.judul) {
-      alert('⚠️ Judul harus diisi!');
+      alert('Judul wajib diisi dan tidak boleh hanya berisi spasi.');
       $('#judul').focus();
       return;
     }
 
     if (!bookData.pengarang) {
-      alert('⚠️ Pengarang harus diisi!');
+      alert('Penulis wajib diisi dan tidak boleh hanya berisi spasi.');
       $('#pengarang').focus();
       return;
     }
 
     if (!bookData.kode_sekolah || ['Error', 'Loading...'].includes(bookData.kode_sekolah)) {
-      alert('⚠️ Kode Sekolah harus di-generate terlebih dahulu!');
+      alert('Kode wajib diisi dan tidak boleh hanya berisi spasi. Tunggu proses generate selesai atau ketik kode manual.');
       $('#generateKodeBtn').focus();
       return;
     }
@@ -910,9 +918,20 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    if (!bookData.quantity || isNaN(bookData.quantity) || parseInt(bookData.quantity) < 1) {
-      alert('⚠️ Quantity harus berupa angka dan minimal 1!');
+    if (!/^[0-9]+$/.test(bookData.quantity) || !Number.isSafeInteger(Number(bookData.quantity)) || Number(bookData.quantity) < 1) {
+      alert('Quantity harus berupa bilangan bulat minimal 1, tanpa desimal.');
       $('#quantity').focus();
+      return;
+    }
+
+    if (bookData.ddcNumber !== '' && !/^[0-9]+(?:\.[0-9]+)?$/.test(bookData.ddcNumber)) {
+      alert('DDC Number hanya boleh berisi angka dengan titik desimal opsional (contoh: 398.2), tanpa huruf.');
+      $('#ddcNumber').focus();
+      return;
+    }
+    if (!capturedImageData && bookData.gambar !== '' && !bookData.gambar.startsWith('https://')) {
+      alert('URL gambar harus diawali dengan https:// atau dikosongkan.');
+      $('#gambarLink').focus();
       return;
     }
 

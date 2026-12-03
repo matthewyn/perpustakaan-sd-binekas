@@ -11,6 +11,7 @@ ini_set("memory_limit", "512M");
 class BookManagementController extends Controller
 {
     use BookTrait;
+    use \App\Traits\BookInputValidation;
 
     private $supabaseUrl;
     private $supabaseKey;
@@ -181,23 +182,6 @@ class BookManagementController extends Controller
         exit();
     }
 
-    private function isValidDdcNumber($value): bool
-    {
-        return is_string($value) && ($value === '' || preg_match('/\A[0-9]+(?:\.[0-9]+)?\z/', $value) === 1);
-    }
-
-    private function isPositiveInteger($value): bool
-    {
-        return (is_string($value) || is_int($value))
-            && preg_match('/\A[0-9]+\z/', (string) $value) === 1
-            && filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false;
-    }
-
-    private function isValidImageLink($value): bool
-    {
-        return is_string($value) && ($value === '' || str_starts_with($value, 'https://'));
-    }
-
     public function edit($id)
     {
         try {
@@ -221,9 +205,7 @@ class BookManagementController extends Controller
 
             foreach (['title' => 'Judul', 'author' => 'Penulis'] as $field => $label) {
                 $value = $json[$field] ?? null;
-                $json[$field] = is_string($value)
-                    ? preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $value)
-                    : null;
+                $json[$field] = $this->normalizeRequiredBookText($value);
                 if ($json[$field] === null || $json[$field] === '') {
                     return $this->response->setStatusCode(422)->setJSON([
                         'success' => false,

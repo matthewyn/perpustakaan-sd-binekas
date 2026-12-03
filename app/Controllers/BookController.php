@@ -11,6 +11,7 @@ ini_set("memory_limit", "512M");
 class BookController extends Controller
 {
     use BookTrait;
+    use \App\Traits\BookInputValidation;
     private $supabaseUrl;
     private $supabaseKey;
     private $perPage = 10;
@@ -331,13 +332,13 @@ class BookController extends Controller
                 ]);
             }
 
-            foreach (['judul', 'pengarang', 'kode_sekolah', 'kategori', 'rfid_uid'] as $field) {
-                if (!isset($json[$field]) || !is_string($json[$field]) || trim($json[$field]) === '') {
+            foreach (['judul' => 'Judul', 'pengarang' => 'Penulis', 'kode_sekolah' => 'Kode', 'kategori' => 'Kategori'] as $field => $label) {
+                $json[$field] = $this->normalizeRequiredBookText($json[$field] ?? null);
+                if ($json[$field] === null) {
                     return $this->response->setStatusCode(422)->setJSON([
-                        'success' => false, 'message' => 'Field wajib tidak valid: ' . $field,
+                        'success' => false, 'message' => $label . ' wajib diisi dan tidak boleh hanya berisi spasi.',
                     ]);
                 }
-                $json[$field] = trim($json[$field]);
             }
             foreach (['illustrator', 'publisher', 'series', 'isbn', 'ddcNumber', 'gambar', 'sinopsis'] as $field) {
                 if (isset($json[$field]) && !is_string($json[$field])) {
@@ -346,9 +347,36 @@ class BookController extends Controller
                     ]);
                 }
             }
-            if (filter_var($json['quantity'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            if (!$this->isPositiveInteger($json['quantity'] ?? null)) {
                 return $this->response->setStatusCode(422)->setJSON([
-                    'success' => false, 'message' => 'Quantity harus berupa angka dan minimal 1.',
+                    'success' => false, 'message' => 'Quantity harus berupa bilangan bulat minimal 1, tanpa desimal.',
+                ]);
+            }
+            $json['ddcNumber'] = trim($json['ddcNumber'] ?? '');
+            if (!$this->isValidDdcNumber($json['ddcNumber'])) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'DDC Number hanya boleh berisi angka dengan titik desimal opsional (contoh: 398.2), tanpa huruf.',
+                ]);
+            }
+            $json['gambar'] = trim($json['gambar'] ?? '');
+            if (!$this->isValidImageLink($json['gambar'])) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'URL gambar harus diawali dengan https:// atau dikosongkan.',
+                ]);
+            }
+            $uid = $json['rfid_uid'] ?? null;
+            if (!is_string($uid) || preg_match('/\A[0-9]{10}\z/', trim($uid)) !== 1) {
+                return $this->response->setStatusCode(422)->setJSON([
+                    'success' => false, 'message' => 'UID buku wajib terdiri dari tepat 10 digit angka, tanpa huruf atau desimal.',
+                ]);
+            }
+            $json['rfid_uid'] = trim($uid);
+            $request = fn($method, $table, $data, $params) => $this->supabaseRequest($method, $table, $data, $params);
+            $error = \App\Libraries\BookUidValidator::validate([$json['rfid_uid']], null, $request)
+                ?? \App\Libraries\BookCodeValidator::validate($json['kode_sekolah'], null, $request);
+            if ($error !== null) {
+                return $this->response->setStatusCode($error['status'])->setJSON([
+                    'success' => false, 'message' => $error['message'],
                 ]);
             }
 

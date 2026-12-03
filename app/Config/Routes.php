@@ -78,14 +78,6 @@ $routes->post("classes/delete/(:any)", 'ClassController::delete/$1');
 $routes->post("classes/reset-students", "ClassController::resetStudents");
 $routes->post("classes/delete-students", "ClassController::deleteStudentsByClass");
 $routes->get(
-    "classes/getUnassignedStudents",
-    "ClassController::getUnassignedStudents"
-);
-$routes->get(
-    "classes/getUnassignedBooks",
-    "ClassController::getUnassignedBooks"
-);
-$routes->get(
     "classes/getClassMembers/(:any)",
     'ClassController::getClassMembers/$1'
 );
