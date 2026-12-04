@@ -1,0 +1,27 @@
+name: Set up test runtime
+description: Install locked PHP and Node dependencies without QA credentials.
+inputs:
+  coverage:
+    description: PHP coverage driver
+    required: false
+    default: none
+runs:
+  using: composite
+  steps:
+    - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+      with:
+        php-version: '8.4'
+        extensions: intl, mbstring, curl, sqlite3, mysqli, dom, xml, xmlwriter, fileinfo, zip
+        coverage: ${{ inputs.coverage }}
+        tools: composer:v2
+        ini-values: date.timezone=Asia/Jakarta
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: '22'
+        cache: npm
+    - name: Install PHP dependencies
+      shell: bash
+      run: composer install --no-interaction --prefer-dist --no-progress
+    - name: Install Node dependencies
+      shell: bash
+      run: npm ci --no-audit --no-fund

@@ -20,7 +20,7 @@ final class LibraryLoanData
         $transactions = $reader->rows('transactions', $params);
         $users = $books = [];
         foreach (array_chunk(array_values(array_unique(array_filter(array_column($transactions, 'user_id')))), 100) as $ids) {
-            foreach ($reader->rows('users_view', ['select' => 'id,nama,class_id', 'id' => 'in.(' . implode(',', $ids) . ')', 'order' => 'id.asc']) as $row) $users[$row['id']] = $row;
+            foreach ($reader->rows('users_view', ['select' => 'id,nama,class_id,nama_kelas', 'id' => 'in.(' . implode(',', $ids) . ')', 'order' => 'id.asc']) as $row) $users[$row['id']] = $row;
         }
         foreach (array_chunk(array_values(array_unique(array_filter(array_column($transactions, 'book_id')))), 100) as $ids) {
             foreach ($reader->rows('books_view', ['select' => 'id,title', 'id' => 'in.(' . implode(',', $ids) . ')', 'order' => 'id.asc']) as $row) $books[$row['id']] = $row['title'];
@@ -28,6 +28,7 @@ final class LibraryLoanData
         foreach ($transactions as &$row) {
             $row['book_title'] = $books[$row['book_id']] ?? '-';
             $row['user_name'] = $users[$row['user_id']]['nama'] ?? '-';
+            $row['user_class_name'] = $users[$row['user_id']]['nama_kelas'] ?? '-';
             $row['user_class_id'] = $users[$row['user_id']]['class_id'] ?? null;
         }
         unset($row);

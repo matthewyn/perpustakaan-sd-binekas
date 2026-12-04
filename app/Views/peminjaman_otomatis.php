@@ -167,216 +167,60 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    let usersByKey            = {};
-    let currentBorrowingsPage = 1;
-    let currentReturnsPage    = 1;
-    let totalBorrowingsPages  = 1;
-    let totalReturnsPages     = 1;
-    const ITEMS_PER_PAGE      = 25;
-
-    let borrowingsSearchQuery = '';
-    let returnsSearchQuery    = '';
-    let allBorrowingsCache    = null;
-    let allReturnsCache       = null;
+    const tables = {
+        borrowings: { page: 1, totalPages: 1, query: '', body: 'tbodyBorrowings', pagination: 'paginationBorrowings' },
+        returns: { page: 1, totalPages: 1, query: '', body: 'tbodyReturns', pagination: 'paginationReturns' }
+    };
+    let historyRequest = null;
+    let searchTimer = null;
+    let resultTimer = null;
+    let processing = false;
 
     function escapeHtml(text) {
-        const map = { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' };
-        return String(text || '').replace(/[&<>"']/g, m => map[m]);
+        const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+        return String(text ?? '').replace(/[&<>"']/g, char => map[char]);
     }
 
-    function matchesQuery(item, query) {
-        const user = usersByKey[item.user_id] || {};
-        const nama = (user.nama || '').toLowerCase();
-        const buku = (item.book_title || '').toLowerCase();
-        return nama.includes(query) || buku.includes(query);
+    for (const [collapse, chevron] of [['collapsePeminjaman', 'chevronPeminjaman'], ['collapsePengembalian', 'chevronPengembalian']]) {
+        const element = document.getElementById(collapse);
+        element.addEventListener('show.bs.collapse', () => document.getElementById(chevron).classList.replace('bi-chevron-down', 'bi-chevron-up'));
+        element.addEventListener('hide.bs.collapse', () => document.getElementById(chevron).classList.replace('bi-chevron-up', 'bi-chevron-down'));
     }
 
-    document.getElementById('collapsePeminjaman').addEventListener('show.bs.collapse', function () {
-        document.getElementById('chevronPeminjaman').classList.replace('bi-chevron-down', 'bi-chevron-up');
-    });
-    document.getElementById('collapsePeminjaman').addEventListener('hide.bs.collapse', function () {
-        document.getElementById('chevronPeminjaman').classList.replace('bi-chevron-up', 'bi-chevron-down');
-    });
-    document.getElementById('collapsePengembalian').addEventListener('show.bs.collapse', function () {
-        document.getElementById('chevronPengembalian').classList.replace('bi-chevron-down', 'bi-chevron-up');
-    });
-    document.getElementById('collapsePengembalian').addEventListener('hide.bs.collapse', function () {
-        document.getElementById('chevronPengembalian').classList.replace('bi-chevron-up', 'bi-chevron-down');
-    });
-
-    function fetchClassesData() {
-        $.get("<?= base_url("classes/list") ?>", function (response) {
-            if (response.success && Array.isArray(response.classes)) {
-                window._classesById = {};
-                response.classes.forEach(c => { window._classesById[c.id] = c; });
-            }
-        }).fail(() => { window._classesById = {}; });
-    }
-
-    function fetchUsersData() {
-        $.get("<?= base_url('user/list/murid') ?>", { projection: 'select=id,nama' }, function(response) {
-            if (response.success && Array.isArray(response.users)) {
-                response.users.forEach(u => { usersByKey[u.id] = u; });
-            }
+    async function refreshHistory() {
+        clearTimeout(searchTimer);
+        if (historyRequest) historyRequest.abort();
+        const request = new AbortController();
+        historyRequest = request;
+        const params = new URLSearchParams({
+            borrow_page: tables.borrowings.page, return_page: tables.returns.page,
+            borrow_search: tables.borrowings.query, return_search: tables.returns.query
         });
-        $.get("<?= base_url('user/list/guru') ?>", { projection: 'select=id,nama' }, function (response) {
-            if (response.success && Array.isArray(response.users)) {
-                response.users.forEach(u => { usersByKey[u.id] = u; });
+        try {
+            const response = await fetch("<?= base_url('automate/history') ?>?" + params, { signal: request.signal });
+            const data = await response.json();
+            if (historyRequest !== request || request.signal.aborted) return;
+            if (!response.ok || !data.success) throw new Error(data.message || 'Riwayat transaksi gagal dimuat');
+            for (const [type, state] of Object.entries(tables)) {
+                const page = data[type];
+                state.page = page.page;
+                state.totalPages = page.totalPages;
+                document.getElementById(state.body).innerHTML = page.transactions.map((row, index) => `
+                    <tr${type === 'borrowings' && row.status === 'active' ? ' class="table-danger"' : ''}>
+                        <th scope="row">${(state.page - 1) * 25 + index + 1}</th>
+                        <td>${escapeHtml(row.user_name || '-')}</td>
+                        <td>${escapeHtml(row.book_title || '-')}</td>
+                        <td>${escapeHtml(row.user_class_name || '-')}</td>
+                        <td>${escapeHtml(row.tanggal || '-')}</td>
+                    </tr>`).join('') || `<tr><td colspan="5" class="text-center">${state.query ? 'Tidak ada hasil pencarian.' : type === 'borrowings' ? 'Belum ada data peminjaman.' : 'Belum ada data pengembalian.'}</td></tr>`;
+                document.getElementById(state.pagination).innerHTML = generatePaginationHTML(state.page, state.totalPages, type);
             }
-        });
-    }
-
-    fetchClassesData();
-    fetchUsersData();
-
-    function renderBorrowingsRows(transactions, page) {
-        let rows = '';
-        let no = (page - 1) * ITEMS_PER_PAGE + 1;
-        transactions.forEach(b => {
-            const user        = usersByKey[b.user_id] || {};
-            const bookTitle   = b.book_title || '-';
-            const classId     = user.class_id || null;
-            const className   = classId && window._classesById && window._classesById[classId]
-                                ? window._classesById[classId].nama_kelas : '-';
-            const statusClass = b.status === 'active' ? 'table-danger' : '';
-            rows += `<tr class="${statusClass}">
-                <th scope="row">${no++}</th>
-                <td>${escapeHtml(user.nama || '-')}</td>
-                <td>${escapeHtml(bookTitle)}</td>
-                <td>${escapeHtml(className)}</td>
-                <td>${escapeHtml(b.tanggal || '-')}</td>
-            </tr>`;
-        });
-        return rows;
-    }
-
-    function refreshBorrowingsTable(page = 1) {
-        currentBorrowingsPage = page;
-
-        // Mode pencarian: filter & paginasi seluruh data di client
-        if (borrowingsSearchQuery) {
-            if (allBorrowingsCache === null) {
-                $.get("<?= base_url(
-                    "transaction/borrowings-all"
-                ) ?>", { all: 1 }, function (response) {
-                    if (response.success && Array.isArray(response.borrowings)) {
-                        allBorrowingsCache = response.borrowings;
-                        renderBorrowingsFromCache(page);
-                    }
-                });
-            } else {
-                renderBorrowingsFromCache(page);
+        } catch (error) {
+            if (error.name === 'AbortError' || historyRequest !== request) return;
+            for (const state of Object.values(tables)) {
+                document.getElementById(state.body).innerHTML = '<tr><td colspan="5" class="text-center">Gagal memuat data. Silakan coba lagi.</td></tr>';
             }
-            return;
         }
-
-        // Mode normal: server-side pagination (hemat memori)
-        $.get("<?= base_url(
-            "transaction/borrowings-all"
-        ) ?>", { page, limit: ITEMS_PER_PAGE }, function (response) {
-            if (response.success && Array.isArray(response.borrowings)) {
-                let rows = renderBorrowingsRows(response.borrowings, page);
-                if (!rows) rows = `<tr><td colspan="5" class="text-center">Belum ada data peminjaman.</td></tr>`;
-                $('#tbodyBorrowings').html(rows);
-                totalBorrowingsPages = Math.ceil(response.totalCount / ITEMS_PER_PAGE);
-                renderBorrowingsPagination();
-            }
-        });
-    }
-
-    function renderBorrowingsFromCache(page) {
-        const filtered = allBorrowingsCache.filter(b => matchesQuery(b, borrowingsSearchQuery));
-
-        totalBorrowingsPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
-        if (page > totalBorrowingsPages) page = totalBorrowingsPages;
-        currentBorrowingsPage = page;
-
-        const start = (page - 1) * ITEMS_PER_PAGE;
-        const pageData = filtered.slice(start, start + ITEMS_PER_PAGE);
-
-        let rows = renderBorrowingsRows(pageData, page);
-        if (!rows) rows = `<tr><td colspan="5" class="text-center">Tidak ada hasil pencarian.</td></tr>`;
-        $('#tbodyBorrowings').html(rows);
-        renderBorrowingsPagination();
-    }
-
-    function renderReturnsRows(transactions, page) {
-        let rows = '';
-        let no = (page - 1) * ITEMS_PER_PAGE + 1;
-        transactions.forEach(r => {
-            const user      = usersByKey[r.user_id] || {};
-            const bookTitle = r.book_title || '-';
-            const classId   = user.class_id || null;
-            const className = classId && window._classesById && window._classesById[classId]
-                              ? window._classesById[classId].nama_kelas : '-';
-            rows += `<tr>
-                <th scope="row">${no++}</th>
-                <td>${escapeHtml(user.nama || '-')}</td>
-                <td>${escapeHtml(bookTitle)}</td>
-                <td>${escapeHtml(className)}</td>
-                <td>${escapeHtml(r.tanggal || '-')}</td>
-            </tr>`;
-        });
-        return rows;
-    }
-
-    function refreshReturnsTable(page = 1) {
-        currentReturnsPage = page;
-
-        if (returnsSearchQuery) {
-            if (allReturnsCache === null) {
-                $.get("<?= base_url(
-                    "transaction/returns-all"
-                ) ?>", { all: 1 }, function (response) {
-                    if (response.success && Array.isArray(response.returns)) {
-                        allReturnsCache = response.returns;
-                        renderReturnsFromCache(page);
-                    }
-                });
-            } else {
-                renderReturnsFromCache(page);
-            }
-            return;
-        }
-
-        $.get("<?= base_url(
-            "transaction/returns-all"
-        ) ?>", { page, limit: ITEMS_PER_PAGE }, function (response) {
-            if (response.success && Array.isArray(response.returns)) {
-                let rows = renderReturnsRows(response.returns, page);
-                if (!rows) rows = `<tr><td colspan="5" class="text-center">Belum ada data pengembalian.</td></tr>`;
-                $('#tbodyReturns').html(rows);
-                totalReturnsPages = Math.ceil(response.totalCount / ITEMS_PER_PAGE);
-                renderReturnsPagination();
-            }
-        });
-    }
-
-    function renderReturnsFromCache(page) {
-        const filtered = allReturnsCache.filter(r => matchesQuery(r, returnsSearchQuery));
-
-        totalReturnsPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
-        if (page > totalReturnsPages) page = totalReturnsPages;
-        currentReturnsPage = page;
-
-        const start = (page - 1) * ITEMS_PER_PAGE;
-        const pageData = filtered.slice(start, start + ITEMS_PER_PAGE);
-
-        let rows = renderReturnsRows(pageData, page);
-        if (!rows) rows = `<tr><td colspan="5" class="text-center">Tidak ada hasil pencarian.</td></tr>`;
-        $('#tbodyReturns').html(rows);
-        renderReturnsPagination();
-    }
-
-    // ── Pagination ────────────────────────────────────────────────────────────
-    function renderBorrowingsPagination() {
-        $('#paginationBorrowings').html(generatePaginationHTML(currentBorrowingsPage, totalBorrowingsPages, 'borrowings'));
-        attachPaginationListeners('borrowings');
-    }
-
-    function renderReturnsPagination() {
-        $('#paginationReturns').html(generatePaginationHTML(currentReturnsPage, totalReturnsPages, 'returns'));
-        attachPaginationListeners('returns');
     }
 
     function generatePaginationHTML(currentPage, totalPages, type) {
@@ -412,123 +256,96 @@ document.addEventListener('DOMContentLoaded', function () {
         return html;
     }
 
-    function attachPaginationListeners(type) {
-        const cap = type.charAt(0).toUpperCase() + type.slice(1);
-        $(`#pagination${cap} .pagination-page, #pagination${cap} .pagination-prev, #pagination${cap} .pagination-next`)
-            .on('click', function (e) {
-                e.preventDefault();
-                const page = parseInt($(this).data('page'));
-                if (type === 'borrowings') refreshBorrowingsTable(page);
-                else if (type === 'returns') refreshReturnsTable(page);
-            });
+
+    for (const [type, inputId, buttonId] of [['borrowings', 'searchPeminjaman', 'cariPeminjaman'], ['returns', 'searchPengembalian', 'cariPengembalian']]) {
+        const state = tables[type];
+        const input = document.getElementById(inputId);
+        function search(immediate = false) {
+            state.query = input.value.toLowerCase().trim();
+            state.page = 1;
+            clearTimeout(searchTimer);
+            if (historyRequest) historyRequest.abort();
+            if (immediate) refreshHistory();
+            else searchTimer = setTimeout(refreshHistory, 250);
+        }
+        input.addEventListener('input', () => search());
+        document.getElementById(buttonId).addEventListener('click', () => search(true));
+        document.getElementById(state.pagination).addEventListener('click', event => {
+            const link = event.target.closest('a[data-page]');
+            if (!link) return;
+            event.preventDefault();
+            state.page = Number(link.dataset.page);
+            refreshHistory();
+        });
     }
 
-    function filterBorrowingsTable(searchValue) {
-        borrowingsSearchQuery = searchValue.toLowerCase().trim();
-        refreshBorrowingsTable(1);
-    }
-
-    function filterReturnsTable(searchValue) {
-        returnsSearchQuery = searchValue.toLowerCase().trim();
-        refreshReturnsTable(1);
-    }
-
-    document.getElementById('searchPeminjaman').addEventListener('input', function () {
-        filterBorrowingsTable(this.value);
-    });
-    document.getElementById('cariPeminjaman').addEventListener('click', function () {
-        filterBorrowingsTable(document.getElementById('searchPeminjaman').value);
-    });
-    document.getElementById('searchPengembalian').addEventListener('input', function () {
-        filterReturnsTable(this.value);
-    });
-    document.getElementById('cariPengembalian').addEventListener('click', function () {
-        filterReturnsTable(document.getElementById('searchPengembalian').value);
-    });
-
-    refreshBorrowingsTable(1);
-    refreshReturnsTable(1);
-
-    const formScan     = document.getElementById('formScan');
-    const uidInput     = document.getElementById('uid');
+    const formScan = document.getElementById('formScan');
+    const uidInput = document.getElementById('uid');
     const userUidInput = document.getElementById('user_uid');
-    const btnScan      = document.getElementById('btnScan');
-    const btnReset     = document.getElementById('btnReset');
-
+    const btnScan = document.getElementById('btnScan');
+    const btnReset = document.getElementById('btnReset');
     userUidInput.addEventListener('blur', function () {
-        if (this.value.trim()) uidInput.focus();
+        if (!processing && this.value.trim()) uidInput.focus();
     });
-
-    btnReset.addEventListener('click', function () {
+    btnReset.addEventListener('click', () => {
+        if (processing) return;
         formScan.reset();
-        document.getElementById('result').innerHTML = '';
+        clearTimeout(resultTimer);
+        document.getElementById('result').replaceChildren();
         userUidInput.focus();
     });
-
-    formScan.addEventListener('submit', function (e) {
-        e.preventDefault();
-
-        const uid     = uidInput.value.trim();
+    formScan.addEventListener('submit', async function(event) {
+        event.preventDefault();
+        if (processing) return;
+        const uid = uidInput.value.trim();
         const userUid = userUidInput.value.trim();
-
-        if (!uid || !userUid) {
-            showResult('error', 'UID buku dan UID user wajib diisi!');
-            return;
-        }
-
+        if (!uid || !userUid) { showResult('error', 'UID buku dan UID user wajib diisi!'); return; }
+        processing = true;
         btnScan.disabled = true;
+        btnReset.disabled = true;
+        uidInput.readOnly = true;
+        userUidInput.readOnly = true;
         btnScan.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Memproses...';
-
-        fetch('<?= base_url("automate/process") ?>', {
-            method:  'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body:    `uid=${encodeURIComponent(uid)}&user_uid=${encodeURIComponent(userUid)}`
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (data.success) {
-                const type          = data.type === 'return' ? 'Pengembalian' : 'Peminjaman';
-                const trustInfo     = data.trust_score ? `<br><i class="bi bi-award"></i> Trust Score: ${data.trust_score}` : '';
-                const maxBorrowInfo = data.max_borrow  ? ` (Max: ${data.max_borrow} buku)` : '';
-                const dueDateInfo   = data.due_date    ? `<br><i class="bi bi-calendar"></i> Jatuh Tempo: ${data.due_date}` : '';
-
-                showResult('success', `
-                    <strong>${type} Berhasil!</strong><br>
-                    <i class="bi bi-person"></i> User: ${data.user || '-'}${trustInfo}${maxBorrowInfo}<br>
-                    <i class="bi bi-book"></i> Buku: ${data.book || '-'}${dueDateInfo}
-                `);
-
-                allBorrowingsCache = null;
-                allReturnsCache = null;
-
-                // Refresh kedua tabel agar langsung update
-                refreshBorrowingsTable(currentBorrowingsPage);
-                refreshReturnsTable(currentReturnsPage);
-
-                setTimeout(() => { uidInput.value = ''; uidInput.focus(); }, 1500);
-            } else {
-                showResult('error', data.message || 'Terjadi kesalahan');
+        try {
+            const response = await fetch("<?= base_url('automate/process') ?>", {
+                method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ uid, user_uid: userUid })
+            });
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                if (response.status >= 500) refreshHistory();
+                throw new Error(data.message || 'Transaksi gagal diproses');
             }
-        })
-        .catch(err => {
-            console.error(err);
-            showResult('error', 'Terjadi kesalahan koneksi');
-        })
-        .finally(() => {
+            const type = data.type === 'return' ? 'Pengembalian' : 'Peminjaman';
+            const trustInfo = data.trust_score != null ? `<br><i class="bi bi-award"></i> Trust Score: ${escapeHtml(data.trust_score)}` : '';
+            const maxInfo = data.max_borrow != null ? ` (Max: ${escapeHtml(data.max_borrow)} buku)` : '';
+            const dueInfo = data.due_date ? `<br><i class="bi bi-calendar"></i> Jatuh Tempo: ${escapeHtml(data.due_date)}` : '';
+            showResult('success', `<strong>${type} Berhasil!</strong><br>
+                <i class="bi bi-person"></i> User: ${escapeHtml(data.user || '-')}${trustInfo}${maxInfo}<br>
+                <i class="bi bi-book"></i> Buku: ${escapeHtml(data.book || '-')}${dueInfo}<br>${escapeHtml(data.message || '')}`);
+            uidInput.value = '';
+            refreshHistory();
+        } catch (error) {
+            showResult('error', escapeHtml(error.message || 'Terjadi kesalahan koneksi'));
+        } finally {
+            processing = false;
             btnScan.disabled = false;
+            btnReset.disabled = false;
+            uidInput.readOnly = false;
+            userUidInput.readOnly = false;
             btnScan.innerHTML = '<i class="bi bi-check-circle"></i> Proses Scan';
-        });
+            uidInput.focus();
+        }
     });
 
     function showResult(type, message) {
+        clearTimeout(resultTimer);
         const alertClass = type === 'success' ? 'result-success' : 'result-error';
-        const icon       = type === 'success' ? 'bi-check-circle' : 'bi-x-circle';
-        document.getElementById('result').innerHTML = `
-            <div class="${alertClass}"><i class="bi ${icon}"></i> ${message}</div>`;
-        setTimeout(() => { document.getElementById('result').innerHTML = ''; }, 5000);
+        const icon = type === 'success' ? 'bi-check-circle' : 'bi-x-circle';
+        document.getElementById('result').innerHTML = `<div class="${alertClass}"><i class="bi ${icon}"></i> ${message}</div>`;
+        resultTimer = setTimeout(() => document.getElementById('result').replaceChildren(), 5000);
     }
-
-    // Focus saat load
+    refreshHistory();
     userUidInput.focus();
 });
 </script>

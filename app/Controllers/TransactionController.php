@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use CodeIgniter\Controller;
+use CodeIgniter\HTTP\ResponseInterface;
 use App\Traits\TransactionTrait;
 use App\Traits\BookTrait;
 
@@ -81,6 +82,30 @@ class TransactionController extends Controller
 
         $decoded = json_decode($response, true);
         return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
+    }
+
+    private function authorizeLibraryWrite(): ?ResponseInterface
+    {
+        $session = session();
+        $actorId = filter_var($session->get('user_id'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+
+        if ($actorId === false) {
+            return $this->response->setStatusCode(401)->setJSON([
+                'success' => false,
+                'message' => 'Silakan login terlebih dahulu.',
+            ]);
+        }
+
+        if (!in_array($session->get('role'), ['admin', 'guru'], true)) {
+            return $this->response->setStatusCode(403)->setJSON([
+                'success' => false,
+                'message' => 'Anda tidak memiliki izin untuk memproses transaksi perpustakaan.',
+            ]);
+        }
+
+        return null;
     }
 
     private function libraryHistory(): array
@@ -204,263 +229,84 @@ class TransactionController extends Controller
         return view("peminjaman_perpustakaan", $data);
     }
 
+    private function libraryWrite(string $function, array $payload): array
+    {
+        $result = $this->supabaseRequest('POST', 'rpc/' . $function, $payload);
+        // Invalidate even after an ambiguous transport failure: it may have committed.
+        $this->invalidateBooksCache(['order' => 'created_at.desc']);
+        if (isset($result['error']) || !isset($result['success']) || !is_bool($result['success'])) {
+            throw new \RuntimeException('Library RPC failed: ' . ($result['error'] ?? 'Invalid database response'));
+        }
+        return $result;
+    }
+
+    private function libraryWriteFailure(\Throwable $error): ResponseInterface
+    {
+        log_message('error', 'Library write: ' . $error->getMessage());
+        return $this->response->setStatusCode(503)->setJSON([
+            'success' => false,
+            'message' => 'Hasil transaksi belum dapat dipastikan. Periksa riwayat sebelum mengulangi transaksi.',
+        ]);
+    }
+
     public function addBorrowing()
     {
+        $denied = $this->authorizeLibraryWrite();
+        if ($denied !== null) return $denied;
         try {
-            $userId = $this->request->getPost("user_id");
-            $bookId = $this->request->getPost("book_id");
-            $tanggal = $this->request->getPost("tanggal") ?: date("Y-m-d");
-            $picId = session()->get("user_id");
-
-            if (empty($userId) || empty($bookId)) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "User, dan Buku wajib dipilih",
-                ]);
+            $userId = \App\Libraries\LibraryLoanInput::positiveId($this->request->getPost('user_id'));
+            $bookId = \App\Libraries\LibraryLoanInput::positiveId($this->request->getPost('book_id'));
+            if ($userId === null || $bookId === null) {
+                throw new \InvalidArgumentException('User dan Buku wajib dipilih dengan ID yang valid');
             }
-
-            // Get book data
-            $book = $this->supabaseRequest("GET", "books", null, [
-                "id" => "eq." . $bookId,
-                "is_test_data" => "eq.false",
-                "select" => "id,quantity,available,is_one_day_book",
-                "limit" => 1,
-            ]);
-
-            if (isset($book["error"]) || empty($book)) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "Buku tidak ditemukan",
-                ]);
-            }
-
-            $bookData = $book[0];
-            $currentAvailable = (int) ($bookData["available"] ?? 0);
-
-            if ($currentAvailable < 1) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "Stok buku di perpustakaan habis",
-                ]);
-            }
-
-            // Get user data for trust score validation
-            $user = $this->supabaseRequest("GET", "users", null, [
-                "id" => "eq." . $userId,
-                "select" => "id,max_borrow,num_borrows",
-                "limit" => 1,
-            ]);
-
-            if (isset($user["error"]) || empty($user)) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "User tidak ditemukan",
-                ]);
-            }
-
-            $userData = $user[0];
-            $maxBorrow = (int) ($userData["max_borrow"] ?? $userData["maxBorrow"] ?? 0);
-            $userActiveBorrows = $this->fetchAllTransactions([
-                "user_id" => "eq." . $userId,
-                "type" => "eq.borrow",
-                "status" => "eq.active",
-                "select" => "id",
-            ]);
-
-            $activeBorrowCount = count($userActiveBorrows);
-
-            if ($activeBorrowCount >= $maxBorrow) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "Batas maksimal peminjaman ($maxBorrow buku) telah tercapai",
-                ]);
-            }
-
-            // Calculate due date
-            $isOneDayBook = $bookData["is_one_day_book"];
-            $dueDays = $isOneDayBook ? 1 : 7;
-            $dueDate = date("Y-m-d", strtotime($tanggal . " +$dueDays days"));
-
-            $transactionData = [
-                "user_id" => $userId,
-                "book_id" => $bookId,
-                "type" => "borrow",
-                "tanggal" => $tanggal,
-                "due_date" => $dueDate,
-                "status" => "active",
-                "pic_id" => $picId,
-                "transaction_location" => "perpustakaan",
-                "created_at" => date("Y-m-d H:i:s"),
-            ];
-
-            $result = $this->supabaseRequest(
-                "POST",
-                "transactions",
-                $transactionData
+            $date = \App\Libraries\LibraryLoanInput::date($this->request->getPost('tanggal'));
+            $key = \App\Libraries\LibraryLoanInput::idempotencyKey(
+                $this->request->hasHeader('Idempotency-Key') ? $this->request->getHeaderLine('Idempotency-Key') : null
             );
-
-            if (isset($result["error"])) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" => "Gagal menyimpan transaksi peminjaman",
-                ]);
-            }
-
-            $this->invalidateBooksCache(["order" => "created_at.desc"]);
-
-            return $this->response->setJSON([
-                "success" => true,
-                "message" => "Peminjaman berhasil dicatat",
+            $result = $this->libraryWrite('library_borrow', [
+                'p_actor_id' => (int) session()->get('user_id'), 'p_user_id' => $userId,
+                'p_book_id' => $bookId, 'p_tanggal' => $date, 'p_idempotency_key' => $key,
             ]);
-        } catch (\Exception $e) {
-            log_message("error", "Error in addBorrowing: " . $e->getMessage());
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Terjadi kesalahan: " . $e->getMessage(),
-            ]);
+            if (($result['code'] ?? null) === 'forbidden') $this->response->setStatusCode(403);
+            if (($result['code'] ?? null) === 'idempotency_conflict') $this->response->setStatusCode(409);
+            return $this->response->setJSON($result);
+        } catch (\InvalidArgumentException $e) {
+            return $this->response->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } catch (\Throwable $e) {
+            return $this->libraryWriteFailure($e);
         }
     }
 
     public function addReturn()
     {
+        $denied = $this->authorizeLibraryWrite();
+        if ($denied !== null) return $denied;
         try {
-            $selectedLoans = $this->request->getPost("selectedLoans");
-            $loanIds = $this->request->getPost("loan_id");
-
-            $loansToProcess = [];
-            $loanStatusMap = [];
-
-            if (!empty($selectedLoans)) {
-                $decoded = json_decode($selectedLoans, true);
-                if (is_array($decoded)) {
-                    foreach ($decoded as $loan) {
-                        $loanId = $loan["loanId"] ?? ($loan["loan_id"] ?? null);
-                        if ($loanId) {
-                            $loansToProcess[] = $loanId;
-                            $loanStatusMap[$loanId] = $loan["status"] ?? "baik";
-                        }
-                    }
-                }
-            } elseif (!empty($loanIds)) {
-                if (!is_array($loanIds)) {
-                    $loansToProcess = [$loanIds];
-                } else {
-                    $loansToProcess = $loanIds;
-                }
-            }
-
-            if (empty($loansToProcess)) {
-                return $this->response->setJSON([
-                    "success" => false,
-                    "message" =>
-                        "Pilih minimal satu peminjaman untuk dikembalikan",
-                ]);
-            }
-
-            $processedCount = 0;
+            $loans = \App\Libraries\LibraryLoanInput::returns(
+                $this->request->getPost('selectedLoans'), $this->request->getPost('loan_id')
+            );
+            $processed = 0;
             $errors = [];
-            $now = date("Y-m-d H:i:s");
-
-            foreach ($loansToProcess as $loanId) {
-                if (empty($loanId)) {
+            foreach ($loans as $loan) {
+                if ($loan['id'] === null) {
+                    $errors[] = 'ID peminjaman tidak valid';
                     continue;
                 }
-
-                // Get borrow transaction
-                $borrowTransaction = $this->supabaseRequest(
-                    "GET",
-                    "transactions",
-                    null,
-                    [
-                        "id" => "eq." . $loanId,
-                        "type" => "eq.borrow",
-                        "status" => "eq.active",
-                        "limit" => 1,
-                    ]
-                );
-
-                if (
-                    isset($borrowTransaction["error"]) ||
-                    empty($borrowTransaction)
-                ) {
-                    $errors[] = "Peminjaman ID " . $loanId . " tidak ditemukan";
-                    continue;
-                }
-
-                $borrow = $borrowTransaction[0];
-                $userId = $borrow["user_id"];
-                $bookId = $borrow["book_id"];
-                $dueDate = $borrow["due_date"];
-                $bookCondition = $loanStatusMap[$loanId] ?? "baik";
-
-                // Create return transaction
-                $returnData = [
-                    "user_id" => $userId,
-                    "book_id" => $bookId,
-                    "type" => "return",
-                    "tanggal" => $now,
-                    "status" => "completed",
-                    "book_condition" => $bookCondition,
-                    "pic_id" => session()->get("user_id"),
-                    "transaction_location" => "perpustakaan",
-                    "created_at" => $now,
-                    "completed_at" => $now,
-                    "completed_by_id" => session()->get("user_id"),
-                    "due_date" => $dueDate,
-                ];
-
-                $result = $this->supabaseRequest(
-                    "POST",
-                    "transactions",
-                    $returnData
-                );
-
-                if (isset($result["error"])) {
-                    $errors[] =
-                        "Gagal menyimpan pengembalian untuk peminjaman ID " .
-                        $loanId;
-                    continue;
-                }
-
-                // Update borrow status
-                $this->supabaseRequest(
-                    "PATCH",
-                    "transactions?id=eq." . $loanId,
-                    [
-                        "status" => "completed",
-                        "completed_at" => $now,
-                        "completed_by_id" => session()->get("user_id"),
-                    ]
-                );
-
-                $newTrustScore = $this->calculateTrustScore($userId);
-                $this->supabaseRequest("PATCH", "users?id=eq." . $userId, [
-                    "trust_score" => $newTrustScore,
+                $result = $this->libraryWrite('library_return', [
+                    'p_actor_id' => (int) session()->get('user_id'),
+                    'p_loan_id' => $loan['id'], 'p_condition' => $loan['condition'],
                 ]);
-
-                $this->invalidateBooksCache(["order" => "created_at.desc"]);
-
-                $processedCount++;
+                if (($result['code'] ?? null) === 'forbidden') return $this->response->setStatusCode(403)->setJSON($result);
+                if ($result['success']) $processed += (int) ($result['processed'] ?? 0);
+                else $errors[] = $result['message'] ?? 'Peminjaman tidak dapat dikembalikan';
             }
-
-            $message =
-                "Pengembalian berhasil untuk " . $processedCount . " buku!";
-            if (!empty($errors)) {
-                $message .= " Terdapat " . count($errors) . " kesalahan.";
-            }
-
-            return $this->response->setJSON([
-                "success" => true,
-                "message" => $message,
-                "processed" => $processedCount,
-                "errors" => $errors,
-            ]);
-        } catch (\Exception $e) {
-            log_message("error", "Error in addReturn: " . $e->getMessage());
-            return $this->response->setJSON([
-                "success" => false,
-                "message" => "Terjadi kesalahan: " . $e->getMessage(),
-            ]);
+            $message = 'Pengembalian berhasil untuk ' . $processed . ' buku!';
+            if ($errors !== []) $message .= ' Terdapat ' . count($errors) . ' kesalahan.';
+            return $this->response->setJSON(['success' => true, 'message' => $message, 'processed' => $processed, 'errors' => $errors]);
+        } catch (\InvalidArgumentException $e) {
+            return $this->response->setJSON(['success' => false, 'message' => $e->getMessage()]);
+        } catch (\Throwable $e) {
+            return $this->libraryWriteFailure($e);
         }
     }
 

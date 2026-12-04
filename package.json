@@ -1,0 +1,34 @@
+{
+  "name": "project-root",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "A comprehensive library management system built with CodeIgniter 4 and SQL database, designed to manage books, users, and lending transactions efficiently.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:smoke": "playwright test --grep @smoke",
+    "test:integration": "playwright test --project=integration",
+    "test:ci-tools": "node --test tests/qa/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matthewyn/perpustakaan-sd-binekas.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/matthewyn/perpustakaan-sd-binekas/issues"
+  },
+  "homepage": "https://github.com/matthewyn/perpustakaan-sd-binekas#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11"
+  },
+  "dependencies": {
+    "@playwright/cli": "^0.1.25"
+  }
+}

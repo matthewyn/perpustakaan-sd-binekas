@@ -16,6 +16,20 @@ final class ClassLoanTestCache
 
 final class ClassLoanDataTest extends TestCase
 {
+    public function testLibraryRpcsInvalidateHistoryBooksAndDirectory(): void
+    {
+        $cache = new ClassLoanTestCache();
+        foreach (['rpc/library_borrow', 'rpc/library_return'] as $endpoint) {
+            $before = $cache->values;
+            ClassLoanData::invalidateWrite($cache, 'POST', $endpoint);
+            foreach (['transactions', 'books', 'directory'] as $scope) {
+                $key = 'class_loan_version_' . $scope;
+                $this->assertArrayHasKey($key, $cache->values);
+                $this->assertNotSame($before[$key] ?? null, $cache->values[$key]);
+            }
+        }
+    }
+
     private ClassLoanTestCache $cache;
     private ClassLoanData $data;
     private array $calls = [];

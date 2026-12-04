@@ -83,6 +83,7 @@ $routes->get(
 );
 
 $routes->get("automate", "AutomateTransactionController::automateView");
+$routes->get("automate/history", "AutomateTransactionController::history");
 $routes->post(
     "automate/process",
     "AutomateTransactionController::automateTransaction"

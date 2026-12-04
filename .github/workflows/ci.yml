@@ -1,0 +1,170 @@
+name: QA CI
+
+on:
+  push:
+    branches: [master, main, qa-setup]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A shared QA backend must not receive overlapping workflow runs. Fork runs use
+# their own group and cannot displace pending trusted QA work.
+concurrency:
+  group: qa-${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('fork-{0}', github.event.pull_request.number) || 'shared-backend' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unit:
+    name: PHP unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-runtime
+        with:
+          coverage: xdebug
+      - name: Verify CI orchestration helpers
+        run: npm run test:ci-tools
+      - name: Run PHPUnit
+        env:
+          CI_ENVIRONMENT: testing
+          XDEBUG_MODE: coverage
+        run: php vendor/bin/phpunit
+      - name: Upload PHP reports
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: phpunit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+  integration:
+    name: API integration
+    needs: unit
+    # Never run fork or Dependabot code with the shared QA service-role key.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    environment: qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-runtime
+      - name: Start isolated QA app and run API tests
+        env:
+          QA_ENVIRONMENT: qa
+          QA_BASE_URL: http://127.0.0.1:8081
+          QA_USERNAME: ${{ vars.QA_USERNAME }}
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/run-ci-tests.js integration
+      - name: Recover any remaining run fixtures
+        if: always()
+        env:
+          QA_ENVIRONMENT: qa
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/cleanup-ci-fixtures.js test-results
+      - name: Upload API results and sanitized logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: api-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+            build/qa-ci/
+          retention-days: 14
+          if-no-files-found: warn
+
+  browser:
+    name: Smoke (${{ matrix.browser }})
+    needs: integration
+    environment: qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-runtime
+      - name: Install browser and OS dependencies
+        run: npx --no-install playwright install --with-deps ${{ matrix.browser }}
+      - name: Start isolated QA app and run browser smoke tests
+        env:
+          QA_ENVIRONMENT: qa
+          QA_BASE_URL: http://127.0.0.1:8081
+          QA_USERNAME: ${{ vars.QA_USERNAME }}
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/run-ci-tests.js ${{ matrix.browser }}
+      - name: Recover any remaining run fixtures
+        if: always()
+        env:
+          QA_ENVIRONMENT: qa
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/cleanup-ci-fixtures.js test-results
+      - name: Upload browser results and sanitized logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: smoke-${{ matrix.browser }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+            build/qa-ci/
+          retention-days: 14
+          if-no-files-found: warn
+
+  quality-gate:
+    name: QA gate
+    if: always()
+    needs: [unit, integration, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all test stages to succeed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          results = json.loads(os.environ['NEEDS_JSON'])
+          required = ['unit', 'integration', 'browser']
+          statuses = {name: results.get(name, {}).get('result', 'missing') for name in required}
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## QA results\n\n| Stage | Result |\n| --- | --- |\n')
+              for name, result in statuses.items():
+                  summary.write(f'| {name} | {result} |\n')
+              summary.write('\nFork and Dependabot PRs cannot use shared QA credentials. Their QA gate stays blocked until tested through a reviewed trusted branch or a future disposable backend.\n')
+          failed = [name for name, result in statuses.items() if result != 'success']
+          if failed:
+              print('QA gate failed: ' + ', '.join(f'{name}={statuses[name]}' for name in failed))
+              sys.exit(1)
+          print('All required QA stages passed.')
+          PY
