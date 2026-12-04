@@ -1,7 +1,8 @@
 # Borrowing and returning integration coverage
 
-The JavaScript Playwright suite contains 68 required API integration cases,
-expanded from the 19-case authorization baseline. Tests call the real
+The JavaScript Playwright suite contains 70 required API integration cases,
+expanded from the 19-case authorization baseline. The seven original behavioral
+failures are addressed by the [atomic-write fixes](../../docs/LIBRARY_TRANSACTION_FIXES.md). Tests call the real
 CodeIgniter application and QA Supabase backend. Each case owns uniquely named
 book, class and borrower records, verifies database postconditions and removes
 its records even on failure.
@@ -14,8 +15,8 @@ its records even on failure.
 | `boundaries.spec.js` | 22 | Last copy, stock reuse after return, limits at 0/1/10 with rejection at 11, independent borrowers, hidden books, inactive borrowers, frozen trust scores, empty/default date, leap and month-end dates, invalid dates, zero/negative/fractional/overflow IDs |
 | `returns.spec.js` | 19 | Multi-book batches, legacy scalar/array payloads, `baik`/`rusak`/`hilang`, duplicate selections, mixed valid/invalid IDs in both orders, malformed JSON and nested inputs, invalid conditions, default condition and forged identity/operator fields |
 | `idempotency.spec.js` | 5 | Same-key borrow replay, conflicting payload with the same key, intentional borrowing with different keys, return replay and borrowing again after return |
-| `races.spec.js` | 3 | Two borrowers reading the last copy, two books competing for one borrowing slot, two returns reading the same active loan |
-| **Total** | **68** | Positive, negative, boundary and edge cases |
+| `races.spec.js` | 5 | Last-copy borrowing, two books competing for one borrowing slot, competing returns of one loan, simultaneous identical-key retries and simultaneous same-key payload conflicts |
+| **Total** | **70** | Positive, negative, boundary and edge cases |
 
 Invalid operations must produce a JSON rejection without changing inventory,
 borrower counts or transactions. The suite accepts the existing HTTP 200
@@ -26,17 +27,19 @@ the scenario being tested; read-only `expect.poll` assertions handle state check
 ## Concurrency evidence
 
 Each `@race` case uses two independent PHP processes and authenticated cookie
-jars. A loopback proxy forwards requests to the actual QA database. It delays
-delivery of the selected real read responses until both application requests
-have read the competing state, then releases both responses. Database writes and
-verification remain real. No successful upstream responses are fabricated.
+jars. A loopback proxy waits for both matching RPC requests, then forwards them
+to the actual QA database together. It records both attempts starting before
+either upstream response completes. The functions perform their own reads under
+row locks; waiting for both responses before releasing either would deadlock
+correct transaction serialization. No successful results are fabricated.
 
-Each case requires evidence that both reads arrived, both returned HTTP 200 with
-the expected row count, and neither timeout nor abort occurred. The stock case
-also requires both read results to contain `available=1`. Evidence is attached
-to the Playwright report. A barrier timeout fails the harness rather than
-counting as race coverage. Five local helper tests check release, query scoping,
-abort, timeout and configuration validation.
+Each case requires two arrivals, two started/completed upstream calls, peak
+in-flight calls of two, HTTP 200 upstream responses, and no timeout or abort.
+Application-level conflicts use normal RPC JSON results; the borrowing endpoint
+maps key conflicts to HTTP 409. Final persisted state must satisfy the original
+stock/count/return invariants. Evidence is attached to the Playwright report.
+Five local helper checks cover release/evidence, query scoping, abort, timeout
+and configuration validation.
 
 These controlled schedules detect specific defects. They do not establish that
 every production interleaving, web-server configuration or load level is safe.
@@ -45,10 +48,10 @@ does not prove overlap on its own.
 
 ## Contracts and remaining scope
 
-- `Idempotency-Key` support for borrowing is a desired retry-safety contract. The
-  current controller does not implement it; its failing cases describe missing
-  behavior, rather than regressions in an existing feature. Sequential return
-  replay requires unchanged state, without requiring identical response bodies.
+- `Idempotency-Key` support for borrowing now persists the original response,
+  serializes identical concurrent keys and rejects changed payloads. Keys are
+  scoped to the operator. Sequential return replay requires unchanged state,
+  without requiring identical response bodies.
 - Mixed return batches follow the current partial-success contract: the valid
   loan completes and the invalid ID is reported. Both input orders are checked.
   All-or-nothing batch behavior would require an agreed contract change.
@@ -56,14 +59,44 @@ does not prove overlap on its own.
   stock bounds but do not impose an unconfirmed stock-disposal policy.
 - Frozen trust-score preservation follows the existing **Bekukan Trust Score**
   control. The suite does not assume that this flag blocks manual borrowing.
-- Transport failure injection, failure between return insertion and completion,
-  class lending, automated lending and production-scale load remain uncovered.
+- Transport interruption injection, class lending, automated lending and
+  production-scale load remain uncovered. The optional QA SQL regression
+  `supabase/tests/atomic_library_loans.sql` injects a score-update constraint
+  failure and requires return insertion, completion, stock and counters to roll
+  back together; all SQL test fixtures and DDL are rolled back.
 
 The browser smoke suite stays at two cases per browser: authentication/logout
 and the complete borrowing/returning workflow. API permutations belong in this
 integration suite; they do not require repeating each case in three browsers.
 
-## Verified QA findings (2026-12-04)
+## Current verification after fixes (2026-12-04)
+
+The fixed source passed **all 70 integration cases** in 3.7 minutes with no
+failures, errors, retries or skips. All seven original failures now pass, as do
+the two new simultaneous-key cases. The existing QA checkout was updated with
+the three changed/new PHP files and passed **all six browser smoke cases** in
+54 seconds across Chromium, Firefox and WebKit.
+
+All **179 PHP unit tests** (820 assertions) and **11 orchestration checks** passed.
+The QA-only SQL regression passed its permission, RLS, replay and ledger cleanup
+checks. An injected final score-update failure rolled back the return insertion,
+loan completion, stock and counters. Recovery verified all **78 integration
+fixture identities**, with no cleanup failures.
+
+The migration was applied to QA; the existing project link and production
+database were unchanged. Production still needs the migration before the PHP
+release, as described in the [rollout instructions](../../docs/LIBRARY_TRANSACTION_FIXES.md).
+
+```sh
+npx playwright show-report playwright-report/fixed-integration
+npx playwright show-report playwright-report/fixed-smoke
+```
+
+JUnit reports are `build/qa-ci/fixed-integration.xml` and
+`build/qa-ci/fixed-smoke.xml`. Integration output and its cleanup summary are
+preserved in `build/qa-ci/fixed-integration-results/`.
+
+## Initial QA findings before fixes (2026-12-04)
 
 The complete 68-case run against an isolated copy of the checked-out source took
 9.5 minutes: **60 passed, 7 assertion failures and 1 infrastructure error**. All
@@ -125,8 +158,9 @@ npx playwright show-report
 
 The race harness starts and stops its additional PHP processes automatically
 using dynamic local ports. It supports macOS and Linux, including the existing
-Ubuntu GitHub Actions runner. No new dependencies, database migrations, GitHub
-secrets or manual server configuration are required.
+Ubuntu GitHub Actions runner. Apply the new library migration before testing this PHP source; see the
+[rollout instructions](../../docs/LIBRARY_TRANSACTION_FIXES.md). No additional
+dependencies, GitHub secrets or manual server configuration are required.
 
 To test an isolated copy of the current source without synchronizing the sibling
 QA directory, use a free local port:
@@ -136,8 +170,7 @@ CI=true QA_BASE_URL=http://127.0.0.1:8082 node scripts/qa/run-ci-tests.js integr
 node scripts/qa/cleanup-ci-fixtures.js test-results
 ```
 
-The existing Actions integration job discovers all 68 cases automatically.
-Failures remain required, with no skips or expected-failure annotations, and
-keep the QA gate red. Application behavior and schema are unchanged by this
-coverage expansion. Keep reports private because traces contain synthetic QA
+The existing Actions integration job discovers all 70 cases automatically.
+All checks remain required, with no skips or expected-failure annotations. A
+failure blocks the QA gate. CI checks the migration prerequisite before testing. Keep reports private because traces contain synthetic QA
 login credentials.

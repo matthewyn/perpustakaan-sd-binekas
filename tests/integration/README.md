@@ -14,7 +14,10 @@ The `integration` project discovers only this directory and uses
 continue to discover only `tests/e2e`. `npm run test:smoke` runs the browser smoke
 tests; `npm run test:e2e` runs all projects, including integration.
 
-The suite contains 68 required cases. See
+Apply the [library transaction migration](../../docs/LIBRARY_TRANSACTION_FIXES.md)
+before serving the updated endpoints. The CI runner checks that prerequisite.
+
+The suite contains 70 required cases. See
 [`COVERAGE.md`](COVERAGE.md) for the case matrix and verified findings. It covers:
 
 - Borrow/return persistence, operator attribution and authenticated history/cache refresh.
@@ -72,12 +75,12 @@ mutation. They are ordinary required tests, not skipped or marked as expected
 failures. Any authorization regression should block release.
 
 The `@race` cases automatically start two separate local PHP instances with
-isolated caches and sessions. A local proxy forwards requests to the real QA
-Supabase backend and withholds two matching read responses until both arrive.
-Only then can either application request continue to its write. Each case asserts
-the overlap evidence and final database state; a missing participant or timeout
-fails the test. No successful database responses are fabricated. Native database
-setup and verification bypass the proxy.
+isolated caches and sessions. A local proxy gates two matching RPC requests
+before forwarding either, then requires both upstream attempts to overlap.
+The real database functions perform reads and writes under resource row locks.
+Each case asserts overlap evidence and final database state; a missing
+participant, timeout or upstream failure fails the harness. No successful
+results are fabricated. Native setup and verification bypass the proxy.
 
 The race harness requires PHP on PATH and macOS or Linux (including the existing
 Ubuntu Actions runner). It uses dynamic loopback ports and stops its own servers
@@ -94,11 +97,12 @@ a local QA application hostname.
 
 Mixed return batches currently permit partial success; both input orders are
 tested. All-or-nothing batch atomicity would require a different agreed API
-contract. Transport failure injection, failure between return insertion and loan
-completion, and class/automated lending remain later coverage additions.
+contract. Transport interruption injection and class/automated lending remain later
+coverage additions. An optional QA SQL test verifies rollback after an injected
+score-update failure; see the fix documentation.
 
-Explicit borrow idempotency keys are a desired retry-safety contract, rather than
-an existing endpoint feature. These tests deliberately expose its absence. All
+Borrow idempotency keys now replay persisted results and reject payload
+conflicts. Both sequential and simultaneous retries are covered. All
 new checks run normally: no skips, expected failures or retries conceal findings.
 
 ## Initial QA findings (2026-12-04)

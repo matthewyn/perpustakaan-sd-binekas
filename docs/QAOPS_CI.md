@@ -62,7 +62,10 @@ database password, or a personal access token into these fields. No production
 GitHub environment or secrets are required for this test pipeline.
 
 The database schema, triggers, policies and QA administrator must already exist.
-The earlier baseline restore and seed steps satisfy that requirement. The
+The baseline restore and seed steps provide the initial data. Also apply
+`supabase/migrations/20261204000100_atomic_library_loans.sql` to QA before running
+the updated endpoints; see [the migration steps](LIBRARY_TRANSACTION_FIXES.md).
+The runner checks that prerequisite and does not apply migrations automatically. The
 workflow creates and removes only its own run-specific fixtures.
 
 ## 4. Enable the Actions used by the workflow
@@ -95,10 +98,10 @@ Open **Actions → QA CI**. The bootstrap push to `qa-setup` starts a run even b
 this workflow has reached `master`. Verify these stages:
 
 1. **PHP unit tests**: orchestration helper checks and PHPUnit.
-2. **API integration**: all 68 API cases, including controlled overlapping PHP
+2. **API integration**: all 70 API cases, including controlled overlapping PHP
    requests, followed by recovery cleanup. See the
-   [coverage and findings](../tests/integration/COVERAGE.md); unresolved failures
-   keep this stage and the final QA gate red.
+   [coverage and findings](../tests/integration/COVERAGE.md); any failure
+   keeps this stage and the final QA gate red.
 3. **Smoke (chromium)**, **Smoke (firefox)**, **Smoke (webkit)**: two smoke cases
    per browser, with independent runner apps and fixtures.
 4. **QA gate**: succeeds only if every required stage succeeded.
@@ -174,10 +177,11 @@ Repeat the browser command with `firefox` and `webkit` as needed. On Linux CI th
 workflow installs each browser and its OS libraries using the supported
 `playwright install --with-deps` command. [Playwright CI guidance](https://playwright.dev/docs/ci-intro).
 
-The ordinary tests use the PHP development server matching local QA. The three
-`@race` cases automatically start two independent PHP instances and delay matching
-real Supabase reads until both have arrived. Overlap evidence and database
-postconditions are required, so serial execution cannot produce a false pass.
+The ordinary tests use the PHP development server matching local QA. The five
+`@race` cases automatically start two independent PHP instances and gate matching
+RPC calls before forwarding them together. They require evidence of overlapping
+upstream attempts and verify persisted postconditions; SQL row locks serialize
+conflicting operations inside the database.
 This covers specific interleavings rather than proving every production race
 safe. No additional GitHub secrets or manual server setup are needed.
 Playwright has a 15-minute CI time budget within the 20-minute QA job to leave

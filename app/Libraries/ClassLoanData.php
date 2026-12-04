@@ -10,13 +10,14 @@ final class ClassLoanData
     {
         if (!in_array(strtoupper($method), ['POST', 'PATCH', 'DELETE', 'PUT'], true)) return;
         $table = explode('?', $endpoint, 2)[0];
-        $scope = match ($table) {
-            'classes', 'users', 'students', 'teachers' => 'directory',
-            'transactions' => 'transactions',
-            'books', 'book_copies' => 'books',
-            default => null,
+        $scopes = match ($table) {
+            'classes', 'users', 'students', 'teachers' => ['directory'],
+            'transactions' => ['transactions'],
+            'books', 'book_copies' => ['books'],
+            'rpc/library_borrow', 'rpc/library_return' => ['transactions', 'books', 'directory'],
+            default => [],
         };
-        if ($scope !== null) $cache->save('class_loan_version_' . $scope, bin2hex(random_bytes(16)), 86400);
+        foreach ($scopes as $scope) $cache->save('class_loan_version_' . $scope, bin2hex(random_bytes(16)), 86400);
     }
 
     private function remember(string $name, array $scopes, int $ttl, callable $load): array

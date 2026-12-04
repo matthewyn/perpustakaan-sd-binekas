@@ -9,7 +9,7 @@ test.describe('@integration explicit request idempotency', () => {
     expect((await borrow(api.admin, api.fixture, {}, options)).body.success).toBe(true);
     const before = await snapshot(api);
     await borrow(api.admin, api.fixture, {}, options);
-    // This is a desired retry-safety contract; current endpoints do not implement it.
+    // The persisted key binds this operator and payload to the original result.
     await expect.poll(() => snapshot(api), { message: 'Same-key retry must not create a second loan' }).toEqual(before);
   });
 

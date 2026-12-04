@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadQaEnvFile, readCiConfiguration, redactSensitiveText } from './ci-environment.js';
+import { QaDatabase } from '../../tests/e2e/support/qa-database.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const scope = process.argv[2];
@@ -43,6 +44,11 @@ process.on('SIGINT', interrupt);
 process.on('SIGTERM', interrupt);
 
 try {
+  try {
+    await new QaDatabase().request('GET', 'library_borrow_requests', { select: 'transaction_id', limit: 0 });
+  } catch {
+    throw new Error('QA library migration preflight failed. Check QA connectivity and apply supabase/migrations/20261204000100_atomic_library_loans.sql before running this source.');
+  }
   // Each invocation gets fresh configuration, cache, sessions and logs. Never copy
   // the source .env or writable directory into the app running these QA tests.
   for (const item of ['app', 'public', 'spark']) cpSync(join(root, item), join(runtime, item), { recursive: true });
@@ -63,7 +69,7 @@ try {
     SUPABASE_API_KEY: process.env.QA_SUPABASE_SERVICE_ROLE_KEY,
     'session.cookieName': 'qa_ci_session', XDEBUG_MODE: 'off',
   };
-  // Match the current QA spark runtime; contention tests document this limitation.
+  // Ordinary tests use one worker; @race starts two separate PHP instances.
   delete appEnv.PHP_CLI_SERVER_WORKERS;
   const log = openSync(join(runtime, 'server.log'), 'w');
   server = spawn('php', ['spark', 'serve', '--host', '127.0.0.1', '--port', config.port], {
