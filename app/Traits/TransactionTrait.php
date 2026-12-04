@@ -4,65 +4,6 @@ namespace App\Traits;
 
 trait TransactionTrait
 {
-    private function supabaseRequest(
-        $method,
-        $endpoint,
-        $data = null,
-        $queryParams = []
-    ) {
-        if (empty($this->supabaseUrl) || empty($this->supabaseKey)) {
-            log_message("error", "Supabase credentials not configured");
-            return ["error" => "Supabase credentials not configured"];
-        }
-
-        $url = rtrim($this->supabaseUrl, "/") . "/rest/v1/" . $endpoint;
-
-        if (!empty($queryParams)) {
-            $url .= "?" . http_build_query($queryParams);
-        }
-
-        $headers = [
-            "apikey: " . $this->supabaseKey,
-            "Authorization: Bearer " . $this->supabaseKey,
-            "Content-Type: application/json",
-            "Accept: application/json",
-            "Prefer: return=representation",
-        ];
-
-        $ch = curl_init();
-        curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CUSTOMREQUEST => $method,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_TIMEOUT => 30,
-        ]);
-
-        if ($data !== null) {
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
-        }
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-        curl_close($ch);
-
-        if ($error) {
-            log_message("error", "cURL Error: " . $error);
-            return ["error" => $error];
-        }
-
-        if ($httpCode >= 400) {
-            log_message("error", "HTTP Error " . $httpCode . ": " . $response);
-            return [
-                "error" => "HTTP Error " . $httpCode,
-                "response" => $response,
-            ];
-        }
-
-        return json_decode($response, true);
-    }
-
     /**
      * Fetch all transactions with pagination
      */
