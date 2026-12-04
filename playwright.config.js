@@ -11,7 +11,12 @@ export default defineConfig({
   workers: 1,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: [["list"], ["html", { open: "never" }]],
+  globalTimeout: process.env.CI ? 10 * 60 * 1000 : undefined,
+  reporter: [
+    ["list"],
+    ["html", { open: "never" }],
+    ["junit", { outputFile: process.env.PLAYWRIGHT_JUNIT_OUTPUT_FILE || "test-results/junit.xml" }],
+  ],
 
   use: {
     baseURL: process.env.QA_BASE_URL || "http://127.0.0.1:8081",

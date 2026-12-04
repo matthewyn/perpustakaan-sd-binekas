@@ -77,6 +77,9 @@ API integration coverage runs once in a separate project with
 `npm run test:integration`. See [`../integration/README.md`](../integration/README.md)
 for scenarios, response contracts, and concurrency limits.
 
+For GitHub environment configuration, workflow triggers, artifacts and required
+checks, follow [`../../docs/QAOPS_CI.md`](../../docs/QAOPS_CI.md).
+
 Reports, screenshots, and traces are generated in the ignored `playwright-report/`
 and `test-results/` directories. Failure traces can contain submitted credentials;
 keep these artifacts private.

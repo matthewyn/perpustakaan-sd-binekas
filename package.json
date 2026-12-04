@@ -10,7 +10,8 @@
   "scripts": {
     "test:e2e": "playwright test",
     "test:smoke": "playwright test --grep @smoke",
-    "test:integration": "playwright test --project=integration"
+    "test:integration": "playwright test --project=integration",
+    "test:ci-tools": "node --test tests/qa/*.test.js"
   },
   "repository": {
     "type": "git",
