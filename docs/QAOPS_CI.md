@@ -95,7 +95,10 @@ Open **Actions → QA CI**. The bootstrap push to `qa-setup` starts a run even b
 this workflow has reached `master`. Verify these stages:
 
 1. **PHP unit tests**: orchestration helper checks and PHPUnit.
-2. **API integration**: all 19 API cases, followed by recovery cleanup.
+2. **API integration**: all 68 API cases, including controlled overlapping PHP
+   requests, followed by recovery cleanup. See the
+   [coverage and findings](../tests/integration/COVERAGE.md); unresolved failures
+   keep this stage and the final QA gate red.
 3. **Smoke (chromium)**, **Smoke (firefox)**, **Smoke (webkit)**: two smoke cases
    per browser, with independent runner apps and fixtures.
 4. **QA gate**: succeeds only if every required stage succeeded.
@@ -171,8 +174,15 @@ Repeat the browser command with `firefox` and `webkit` as needed. On Linux CI th
 workflow installs each browser and its OS libraries using the supported
 `playwright install --with-deps` command. [Playwright CI guidance](https://playwright.dev/docs/ci-intro).
 
-The PHP development server matches the current local QA runtime. The existing
-HTTP contention test does not establish production database race safety under
-parallel PHP workers. Persistent QA deployment, immutable artifact promotion,
+The ordinary tests use the PHP development server matching local QA. The three
+`@race` cases automatically start two independent PHP instances and delay matching
+real Supabase reads until both have arrived. Overlap evidence and database
+postconditions are required, so serial execution cannot produce a false pass.
+This covers specific interleavings rather than proving every production race
+safe. No additional GitHub secrets or manual server setup are needed.
+Playwright has a 15-minute CI time budget within the 20-minute QA job to leave
+room for the expanded suite, recovery cleanup and artifact upload.
+
+Persistent QA deployment, immutable artifact promotion,
 production approval/rollback, and a disposable backend for untrusted PRs remain
 separate stages of the QAOps plan.

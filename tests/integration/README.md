@@ -14,7 +14,8 @@ The `integration` project discovers only this directory and uses
 continue to discover only `tests/e2e`. `npm run test:smoke` runs the browser smoke
 tests; `npm run test:e2e` runs all projects, including integration.
 
-The suite covers:
+The suite contains 68 required cases. See
+[`COVERAGE.md`](COVERAGE.md) for the case matrix and verified findings. It covers:
 
 - Borrow/return persistence, operator attribution and authenticated history/cache refresh.
 - Seven-day and one-day due dates across the year boundary.
@@ -24,6 +25,14 @@ The suite covers:
 - Two independent authenticated sessions submitting requests for the last copy.
 - Unauthenticated borrowing/returning, student access to both staff write endpoints,
   requests after logout, and authorized guru borrowing/returning.
+- Stock at zero/one, borrowing limits at zero/one/ten, inactive borrowers, hidden
+  books, frozen trust scores, leap dates, invalid dates and numeric ID boundaries.
+- Multi-book returns, legacy payloads, malformed JSON/nested input, supported and
+  invalid conditions, duplicate selections, mixed batches and forged identity fields.
+- Borrow retries using `Idempotency-Key`, changed payloads under the same key,
+  intentional repeated borrowing with different keys and return replay.
+- Verified overlapping last-copy borrowing, borrower-limit contention and returns
+  of the same active loan.
 
 Authenticated requests log in through the application's real `/login` form
 endpoint and retain session cookies. Anonymous and competing clients receive
@@ -62,15 +71,35 @@ with HTTP 401 for a missing session or HTTP 403 for a forbidden role, with no
 mutation. They are ordinary required tests, not skipped or marked as expected
 failures. Any authorization regression should block release.
 
-The contention test sends requests concurrently from separate sessions, avoiding
-the PHP session lock. `php spark serve` normally handles requests serially, so a
-pass there does not prove database race safety. Run against a QA runtime capable
-of parallel PHP requests before using it as evidence of production concurrency
-safety. Tests currently require a local QA hostname; hosted execution can be
-added with an explicit application allowlist when implementing CI deployment.
+The `@race` cases automatically start two separate local PHP instances with
+isolated caches and sessions. A local proxy forwards requests to the real QA
+Supabase backend and withholds two matching read responses until both arrive.
+Only then can either application request continue to its write. Each case asserts
+the overlap evidence and final database state; a missing participant or timeout
+fails the test. No successful database responses are fabricated. Native database
+setup and verification bypass the proxy.
 
-Transport failure injection, mixed-batch return atomicity and class/automated
-lending coverage remain later additions to the QAOps plan.
+The race harness requires PHP on PATH and macOS or Linux (including the existing
+Ubuntu Actions runner). It uses dynamic loopback ports and stops its own servers
+afterward. Run just these cases with:
+
+```sh
+npm run test:integration -- --grep @race
+```
+
+The older same-server contention case remains a regression check; it does not
+prove overlap by itself. The controlled interleavings exercise specific races,
+not every possible production schedule or deployment configuration. Tests require
+a local QA application hostname.
+
+Mixed return batches currently permit partial success; both input orders are
+tested. All-or-nothing batch atomicity would require a different agreed API
+contract. Transport failure injection, failure between return insertion and loan
+completion, and class/automated lending remain later coverage additions.
+
+Explicit borrow idempotency keys are a desired retry-safety contract, rather than
+an existing endpoint feature. These tests deliberately expose its absence. All
+new checks run normally: no skips, expected failures or retries conceal findings.
 
 ## Initial QA findings (2026-12-04)
 
@@ -96,7 +125,7 @@ or invalid operator IDs receive HTTP 401. Only `admin` and `guru` roles may writ
 students and unrecognized or missing roles receive HTTP 403. Denials return JSON
 and exit before any database operation.
 
-The suite now has 19 cases. Regression coverage includes anonymous writes to both
+The authorization baseline had 19 cases. Regression coverage includes anonymous writes to both
 endpoints, student writes to both endpoints, borrowing and returning after logout,
 and an authorized guru lifecycle with operator attribution. Admin access remains
 covered by the regular lifecycle and other authenticated cases.

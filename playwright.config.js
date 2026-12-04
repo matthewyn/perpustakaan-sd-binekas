@@ -11,7 +11,8 @@ export default defineConfig({
   workers: 1,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  globalTimeout: process.env.CI ? 10 * 60 * 1000 : undefined,
+  // Leave room for the expanded API suite and QA network latency within the 20-minute job.
+  globalTimeout: process.env.CI ? 15 * 60 * 1000 : undefined,
   reporter: [
     ["list"],
     ["html", { open: "never" }],

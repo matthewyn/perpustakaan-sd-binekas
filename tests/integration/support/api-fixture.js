@@ -5,17 +5,17 @@ import { fixtureIdentity, QaDatabase } from '../../e2e/support/qa-database.js';
 export const BORROW_PATH = '/peminjaman-perpustakaan/add';
 export const RETURN_PATH = '/peminjaman-perpustakaan/return-multiple';
 
-export async function postJson(client, path, form) {
-  const response = await client.post(path, { form, maxRedirects: 0 });
+export async function postJson(client, path, form, options = {}) {
+  const response = await client.post(path, { ...options, form, maxRedirects: 0 });
   expect(response.status(), `${path} must not return a server error`).toBeLessThan(500);
   expect(response.headers()['content-type'], `${path} must return JSON`).toContain('application/json');
   return { response, body: await response.json() };
 }
 
-export async function borrow(client, fixture, extra = {}) {
+export async function borrow(client, fixture, extra = {}, options = {}) {
   return postJson(client, BORROW_PATH, {
     user_id: String(fixture.borrowerId), book_id: String(fixture.bookId), ...extra,
-  });
+  }, options);
 }
 
 export async function returnLoan(client, loanId) {
@@ -43,7 +43,10 @@ async function logIn(client, baseURL, username, password) {
 }
 
 export const test = base.extend({
-  apiFixture: async ({ playwright, baseURL }, use, testInfo) => {
+  apiBaseURL: [undefined, { option: true }],
+  apiRequestTimeout: [15000, { option: true }],
+  apiFixture: async ({ playwright, baseURL: defaultBaseURL, apiBaseURL, apiRequestTimeout }, use, testInfo) => {
+    const baseURL = apiBaseURL || defaultBaseURL;
     if (!baseURL || !['127.0.0.1', 'localhost'].includes(new URL(baseURL).hostname)) {
       throw new Error('API integration tests currently require a local QA application URL.');
     }
@@ -52,11 +55,12 @@ export const test = base.extend({
     const clients = [];
     const resources = [];
 
-    async function newClient({ authenticated = true, username = process.env.QA_USERNAME, password = process.env.QA_PASSWORD } = {}) {
+    async function newClient({ authenticated = true, username = process.env.QA_USERNAME, password = process.env.QA_PASSWORD, origin = baseURL } = {}) {
+      if (!['127.0.0.1', 'localhost'].includes(new URL(origin).hostname)) throw new Error('QA API clients require a local application origin.');
       // No browser, cookies, or storage state is shared between these HTTP clients.
-      const client = await playwright.request.newContext({ baseURL, timeout: 15000 });
+      const client = await playwright.request.newContext({ baseURL: origin, timeout: apiRequestTimeout });
       clients.push(client);
-      if (authenticated) await logIn(client, baseURL, username, password);
+      if (authenticated) await logIn(client, origin, username, password);
       return client;
     }
 
