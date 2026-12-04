@@ -3,6 +3,7 @@
 namespace App\Controllers;
 
 use CodeIgniter\Controller;
+use CodeIgniter\HTTP\ResponseInterface;
 use App\Traits\TransactionTrait;
 use App\Traits\BookTrait;
 
@@ -81,6 +82,30 @@ class TransactionController extends Controller
 
         $decoded = json_decode($response, true);
         return is_array($decoded) ? $decoded : ["error" => "Invalid database response"];
+    }
+
+    private function authorizeLibraryWrite(): ?ResponseInterface
+    {
+        $session = session();
+        $actorId = filter_var($session->get('user_id'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+
+        if ($actorId === false) {
+            return $this->response->setStatusCode(401)->setJSON([
+                'success' => false,
+                'message' => 'Silakan login terlebih dahulu.',
+            ]);
+        }
+
+        if (!in_array($session->get('role'), ['admin', 'guru'], true)) {
+            return $this->response->setStatusCode(403)->setJSON([
+                'success' => false,
+                'message' => 'Anda tidak memiliki izin untuk memproses transaksi perpustakaan.',
+            ]);
+        }
+
+        return null;
     }
 
     private function libraryHistory(): array
@@ -206,6 +231,9 @@ class TransactionController extends Controller
 
     public function addBorrowing()
     {
+        $denied = $this->authorizeLibraryWrite();
+        if ($denied !== null) return $denied;
+
         try {
             $userId = $this->request->getPost("user_id");
             $bookId = $this->request->getPost("book_id");
@@ -323,6 +351,9 @@ class TransactionController extends Controller
 
     public function addReturn()
     {
+        $denied = $this->authorizeLibraryWrite();
+        if ($denied !== null) return $denied;
+
         try {
             $selectedLoans = $this->request->getPost("selectedLoans");
             $loanIds = $this->request->getPost("loan_id");
