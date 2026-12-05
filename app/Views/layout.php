@@ -6,6 +6,7 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= $title ?? $websiteConfig->siteName ?></title>
     
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
@@ -108,7 +109,7 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
     <link rel="prefetch" href="<?= base_url($websiteConfig->homepageLogo) ?>" as="image">
     <link rel="prefetch" href="<?= base_url($websiteConfig->profileImage) ?>" as="image">
 </head>
-<body class="<?= esc($bodyClass ?? '') ?>">
+<body class="<?= esc($bodyClass ?? '') ?> <?= trim($this->renderSection('homepageBodyClass')) ?> <?= trim($this->renderSection('detailBodyClass')) ?>">
     <nav class="navbar navbar-expand border-bottom bg-white">
         <div class="container">
             <div class="d-flex align-items-center gap-3">
