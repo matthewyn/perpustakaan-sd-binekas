@@ -108,7 +108,7 @@ if (!is_array($selectedGenres ?? null)) {
 </div>
 
 <div class="modal fade" id="exampleModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header">
         <h1 class="modal-title text-mobile-xl" id="exampleModalLabel">Tambah buku</h1>
@@ -181,7 +181,7 @@ if (!is_array($selectedGenres ?? null)) {
             </div>
           </div>
 
-          <div class="row mb-3">
+          <div class="row mb-3 homepage-image-fields">
             <div class="col">
               <label for="gambarLink" class="form-label required text-mobile-sm">Image</label>
               <ul class="nav nav-tabs nav-tabs-mobile mb-2" id="imageInputTabs" role="tablist">
@@ -263,7 +263,7 @@ if (!is_array($selectedGenres ?? null)) {
 </div>
 
 <div class="modal fade" id="rfidModal" tabindex="-1" aria-labelledby="rfidModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header bg-primary text-white">
         <h5 class="modal-title text-mobile-xl" id="rfidModalLabel">
@@ -946,10 +946,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const mainModal = bootstrap.Modal.getInstance(modal);
     awaitingRfid = true;
-    if (mainModal) {
+    if (mainModal && modal.classList.contains('show')) {
+      modal.addEventListener('hidden.bs.modal', () => rfidModal.show(), { once: true });
       mainModal.hide();
+    } else {
+      rfidModal.show();
     }
-    rfidModal.show();
   }
 
   function clearForm() {

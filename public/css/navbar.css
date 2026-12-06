@@ -1,0 +1,140 @@
+/* Shared navbar only: the stable ID takes precedence over page-specific utilities. */
+#libraryNavbar {
+  --navbar-control-size: 2.75rem;
+  position: relative;
+  z-index: 1031; /* Below offcanvas/backdrop and modal layers. */
+  overflow: visible;
+}
+
+#libraryNavbar > .container {
+  flex-wrap: nowrap;
+  gap: 1rem;
+  min-width: 0;
+}
+
+#libraryNavbar .navbar-identity,
+#libraryNavbar .navbar-brand-group {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#libraryNavbar .navbar-brand {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 0;
+  font-size: 1.25rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#libraryNavbar #navbarLogo {
+  flex: 0 0 auto;
+  width: 50px;
+  height: 50px;
+  object-fit: contain;
+}
+
+#libraryNavbar #navbarProfileImg {
+  display: block;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+}
+
+#libraryNavbar #navbarNavDropdown,
+#libraryNavbar #loginLink,
+#libraryNavbar .navbar-menu-toggle {
+  flex: 0 0 auto;
+}
+
+#libraryNavbar .navbar-menu-toggle,
+#libraryNavbar .navbar-account-toggle,
+#libraryNavbar #loginLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--navbar-control-size);
+  min-height: var(--navbar-control-size);
+  font-size: 1rem;
+}
+
+#libraryNavbar .navbar-account-toggle {
+  padding: 0.5rem;
+}
+
+#libraryNavbar .navbar-account .dropdown {
+  position: relative;
+}
+
+#libraryNavbar .dropdown-menu {
+  left: auto;
+  right: 0;
+  min-width: min(var(--bs-dropdown-min-width), calc(100vw - 1.5rem));
+  max-width: calc(100vw - 1.5rem);
+}
+
+#libraryNavbar .dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--navbar-control-size);
+  font-size: 1rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the existing status badge clear of account controls and below overlays. */
+body:has(#libraryNavbar) #realtimeStatusIndicator {
+  top: auto !important;
+  right: 1rem !important;
+  bottom: 1rem !important;
+  max-width: calc(100vw - 2rem);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none !important;
+  z-index: 1030 !important;
+}
+
+@media (max-width: 991.98px) {
+  #libraryNavbar > .container {
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  #libraryNavbar .navbar-identity {
+    align-items: flex-start !important;
+    gap: 0.5rem !important;
+  }
+
+  #libraryNavbar #navbarLogo {
+    width: 48px;
+    height: 48px;
+    align-self: flex-start;
+  }
+
+  #libraryNavbar #navbarNavDropdown,
+  #libraryNavbar #loginLink {
+    align-self: flex-start;
+  }
+
+  #libraryNavbar .navbar-brand {
+    font-size: 1.25rem;
+    line-height: 1.25;
+  }
+
+  #libraryNavbar .navbar-account-toggle {
+    padding: 0.125rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  #libraryNavbar #navbarLogo {
+    width: 40px;
+    height: 40px;
+  }
+
+  #libraryNavbar .navbar-brand {
+    font-size: 1rem;
+  }
+}

@@ -582,3 +582,155 @@ img[loading="lazy"] {
     gap: 0.5rem;
   }
 }
+
+/* Only the two homepage forms: keep their header/footer in view while the body scrolls. */
+.library-home :is(#exampleModal, #rfidModal) .modal-dialog {
+  height: calc(100vh - var(--bs-modal-margin) * 2);
+  height: calc(100dvh - var(--bs-modal-margin) * 2);
+  min-height: 0;
+  max-width: min(var(--bs-modal-width), calc(100% - var(--bs-modal-margin) * 2));
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-content,
+.library-home :is(#exampleModal, #rfidModal) .modal-body,
+.library-home :is(#exampleModal, #rfidModal) .row > .col,
+.library-home :is(#exampleModal, #rfidModal) .card-body,
+.library-home #exampleModal .tab-pane,
+.library-home #exampleModal .input-group,
+.library-home #exampleModal .camera-container {
+  min-width: 0;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-body {
+  min-height: 0;
+  overscroll-behavior-y: contain;
+  overflow-wrap: anywhere;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-header {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-header .btn-close {
+  flex-shrink: 0;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .modal-footer {
+  flex-wrap: wrap;
+}
+
+.library-home :is(#exampleModal, #rfidModal) .btn,
+.library-home #exampleModal .nav-link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.library-home #exampleModal .input-group > .form-control {
+  min-width: 0;
+}
+
+.library-home #exampleModal :is(.form-control, .form-select),
+.library-home #rfidModal .form-control {
+  max-width: 100%;
+}
+
+.library-home #exampleModal :is(#cameraPreview, #previewImage) {
+  max-width: 100%;
+  height: auto;
+}
+
+.library-home #rfidModal :is(#bookSummaryCard, .progress-step, .cloudinary-link) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 991.98px) {
+  .library-home :is(#exampleModal, #rfidModal) .modal-body {
+    padding: 1rem;
+  }
+
+  .library-home :is(#exampleModal, #rfidModal) :is(.form-control, .form-select),
+  .library-home :is(#exampleModal, #rfidModal) .modal-body .btn,
+  .library-home :is(#exampleModal, #rfidModal) .modal-footer .btn,
+  .library-home #exampleModal .nav-tabs .nav-link {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+
+  .library-home :is(#exampleModal, #rfidModal) .modal-header .btn-close {
+    box-sizing: border-box;
+    flex: 0 0 2.75rem;
+    width: 2.75rem;
+    height: 2.75rem;
+    margin: 0;
+    padding: 0.5rem;
+  }
+
+  .library-home :is(#exampleModal, #rfidModal) .modal-footer {
+    gap: 0.5rem;
+  }
+
+  .library-home :is(#exampleModal, #rfidModal) .modal-footer > .btn {
+    min-width: 0;
+    margin: 0;
+  }
+
+  .library-home #exampleModal .nav-tabs .nav-link {
+    padding: 0.5rem 0.75rem;
+  }
+
+  .library-home #rfidModal #rfid_uid_confirm {
+    font-size: 1rem;
+    letter-spacing: 0.0625rem !important; /* Adapt the existing inline spacing on phones. */
+  }
+
+  .library-home #rfidModal #rfid_uid_confirm::placeholder {
+    letter-spacing: normal;
+  }
+}
+
+@media (max-width: 767.98px) {
+  .library-home #exampleModal .homepage-image-fields > .col {
+    flex: 0 0 100%;
+    width: 100%;
+    margin-bottom: 1rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  /* Separate image inputs and actions when a joined group would squeeze either control. */
+  .library-home #exampleModal :is(#url-panel, #upload-panel) .input-group {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .library-home #exampleModal :is(#url-panel, #upload-panel) .input-group > :is(.form-control, .btn) {
+    width: 100%;
+    margin-left: 0 !important;
+    border-radius: var(--bs-border-radius) !important;
+  }
+
+  .library-home #rfidModal .modal-footer #confirmRfidBtn {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-height: 480px) {
+  .library-home :is(#exampleModal, #rfidModal) {
+    --bs-modal-margin: 0.5rem;
+  }
+
+  .library-home :is(#exampleModal, #rfidModal) .modal-header,
+  .library-home :is(#exampleModal, #rfidModal) .modal-footer {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}

@@ -2,34 +2,196 @@
 <?= $this->section('content') ?>
 
 <style>
-.login-container {
+body.login-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+body.login-page > .navbar {
+    flex: 0 0 auto;
+}
+body.login-page > .container-xxl {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    min-width: 0;
+}
+body.login-page .login-container {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: calc(100vh - 67px);
+    flex: 1 0 auto;
+    min-width: 0;
+    min-height: 0;
     padding: 10px;
 }
-.login-card {
+body.login-page .login-card {
     background: #ffffff;
     border-radius: 12px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
     border: none;
     overflow: hidden;
     width: 100%;
+    min-width: 0;
 }
-.login-body {
+body.login-page .login-body {
     padding: 40px 30px;
+    min-width: 0;
 }
-.login-body h4 {
+body.login-page .login-body h4 {
     font-weight: 600;
     color: #333;
+}
+body.login-page .login-column,
+body.login-page .login-body .input-group,
+body.login-page .login-body .form-control {
+    min-width: 0;
+}
+body.login-page .login-body .input-group-text,
+body.login-page #togglePassword {
+    flex: 0 0 auto;
+}
+body.login-page .login-body .alert,
+body.login-page .login-body .form-text,
+body.login-page .login-body small {
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+body.login-page .navbar .container,
+body.login-page .navbar .d-flex,
+body.login-page .navbar-brand {
+    min-width: 0;
+}
+body.login-page .navbar-brand {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+body.login-page #navbarLogo {
+    flex: 0 0 auto;
+    object-fit: contain;
+}
+
+@media (max-width: 991.98px) {
+    body.login-page .login-container {
+        padding: 1rem 0;
+    }
+    body.login-page .login-container > .container,
+    body.login-page .login-column {
+        padding-inline: 0;
+    }
+    body.login-page .login-container > .container > .row {
+        margin-inline: 0;
+    }
+    body.login-page .login-body {
+        padding: 1.5rem clamp(1rem, 4vw, 1.875rem);
+    }
+    body.login-page #loginTitle {
+        font-size: 1.5rem;
+        line-height: 1.3;
+    }
+    body.login-page .login-body .text-mobile-sm,
+    body.login-page .login-body .text-mobile-md {
+        font-size: 1rem;
+        line-height: 1.5;
+    }
+    body.login-page .login-body .text-mobile-xs {
+        font-size: 0.875rem;
+        line-height: 1.5;
+    }
+    body.login-page .login-body .form-control {
+        font-size: 1rem;
+        min-height: 2.75rem;
+    }
+    body.login-page #togglePassword {
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+    }
+    body.login-page #loginForm button[type="submit"] {
+        font-size: 1rem;
+        min-height: 2.75rem;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    body.login-page #loginForm .text-center > a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.75rem;
+        max-width: 100%;
+        white-space: normal;
+    }
+    body.login-page .login-body .alert-dismissible {
+        padding-inline-end: 3.5rem;
+    }
+    body.login-page .login-body .alert-dismissible .btn-close {
+        box-sizing: border-box;
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+        padding: 0.75rem;
+    }
+    body.login-page .navbar > .container {
+        flex-wrap: nowrap;
+        gap: 0.5rem;
+    }
+    body.login-page .navbar .container > .d-flex,
+    body.login-page .navbar .container > .d-flex > .d-flex {
+        flex: 1 1 auto;
+    }
+    body.login-page .navbar-brand.text-mobile-md {
+        font-size: 1.25rem;
+        line-height: 1.25;
+        margin-right: 0;
+    }
+    body.login-page #navbarLogo {
+        width: 48px;
+        height: auto;
+    }
+    body.login-page #navbarProfileImg {
+        width: 40px;
+        height: 40px;
+    }
+    body.login-page #loginLink,
+    body.login-page .navbar .btn,
+    body.login-page .navbar .dropdown-item {
+        font-size: 1rem;
+    }
+    body.login-page #loginLink {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+    }
+    body.login-page #loginLink,
+    body.login-page #navbarNavDropdown,
+    body.login-page .navbar .btn {
+        flex: 0 0 auto;
+    }
+}
+
+@media (max-width: 575.98px) {
+    body.login-page .navbar-brand.text-mobile-md {
+        font-size: 1rem;
+    }
+    body.login-page #navbarLogo {
+        width: 40px;
+    }
+    body.login-page .navbar .container > .gap-3 {
+        gap: 0.5rem !important;
+    }
+}
+
+@media (max-height: 600px) {
+    body.login-page .login-container {
+        align-items: flex-start;
+        padding-block: 1rem;
+    }
 }
 </style>
 
 <div class="login-container">
     <div class="container">
         <div class="row justify-content-center">
-            <div class="col-10 col-lg-4">
+            <div class="col-12 col-sm-10 col-md-8 col-lg-4 login-column">
                 <div class="login-card">
                     <div class="login-body">
                         <h4 class="text-center mb-1 h-mobile-lg" id="loginTitle">Login</h4>
@@ -39,7 +201,7 @@
                             <div class="alert alert-danger alert-custom alert-dismissible fade show" role="alert">
                                 <i class="bi bi-exclamation-circle me-2"></i>
                                 <?= session()->getFlashdata('error') ?>
-                                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Tutup pesan"></button>
                             </div>
                         <?php endif; ?>
                         
@@ -47,7 +209,7 @@
                             <div class="alert alert-success alert-custom alert-dismissible fade show" role="alert">
                                 <i class="bi bi-check-circle me-2"></i>
                                 <?= session()->getFlashdata('success') ?>
-                                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Tutup pesan"></button>
                             </div>
                         <?php endif; ?>
                         
@@ -88,7 +250,7 @@
                                            required>
                                     <button class="btn btn-outline-secondary" 
                                             type="button" 
-                                            id="togglePassword">
+                                            id="togglePassword" aria-label="Tampilkan atau sembunyikan password" aria-controls="password">
                                         <i class="bi bi-eye" id="eyeIcon"></i>
                                     </button>
                                 </div>

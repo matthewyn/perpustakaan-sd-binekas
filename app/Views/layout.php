@@ -24,6 +24,8 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
     
     <link href="<?= base_url('css/style.css') ?>" rel="stylesheet">
+    <link href="<?= base_url('css/sidebar.css') ?>" rel="stylesheet">
+    <link href="<?= base_url('css/navbar.css') ?>" rel="stylesheet">
     
     <link rel="preload" href="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/css/bootstrap-select.min.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <noscript><link href="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/css/bootstrap-select.min.css" rel="stylesheet"></noscript>
@@ -110,28 +112,25 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
     <link rel="prefetch" href="<?= base_url($websiteConfig->profileImage) ?>" as="image">
 </head>
 <body class="<?= esc($bodyClass ?? '') ?> <?= trim($this->renderSection('homepageBodyClass')) ?> <?= trim($this->renderSection('detailBodyClass')) ?>">
-    <nav class="navbar navbar-expand border-bottom bg-white">
+    <nav class="navbar navbar-expand border-bottom bg-white" id="libraryNavbar">
         <div class="container">
-            <div class="d-flex align-items-center gap-3">
+            <div class="d-flex align-items-center gap-3 navbar-identity">
                 <?php if (session('role') && session('role') !== 'murid'): ?>
-                    <button class="btn btn-success text-mobile-lg" type="button" data-bs-toggle="offcanvas" data-bs-target="#offcanvasWithBothOptions" aria-controls="offcanvasWithBothOptions"><i class="bi bi-list"></i></button>
+                    <button class="btn btn-success text-mobile-lg navbar-menu-toggle" type="button" data-bs-toggle="offcanvas" data-bs-target="#offcanvasWithBothOptions" aria-controls="offcanvasWithBothOptions" aria-label="Buka menu navigasi"><i class="bi bi-list"></i></button>
                 <?php endif; ?>
-                <div class="d-flex align-items-center ml-3">
+                <div class="d-flex align-items-center ml-3 navbar-brand-group">
                     <img src="<?= base_url($websiteConfig->navbarLogo) ?>" alt="Logo" class="d-inline-block align-text-top me-2 img-mobile-md" id="navbarLogo"/>
                     <a class="navbar-brand text-mobile-md" href="<?= base_url('/') ?>"><?= esc($websiteConfig->siteName) ?></a>
                 </div>
             </div>
             <?php if (session('role')): ?>
-                <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNavDropdown" aria-controls="navbarNavDropdown" aria-expanded="false" aria-label="Toggle navigation">
-                    <span class="navbar-toggler-icon"></span>
-                </button>
-                <div class="collapse navbar-collapse justify-content-end" id="navbarNavDropdown">
+                <div class="navbar-account" id="navbarNavDropdown">
                     <ul class="navbar-nav">
                         <li class="nav-item dropdown">
-                            <a class="nav-link" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <button class="nav-link navbar-account-toggle" type="button" id="navbarAccountToggle" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true" aria-label="Menu akun">
                                 <img src="<?= base_url($websiteConfig->profileImage) ?>" alt="User" class="d-inline-block align-text-top rounded-circle img-mobile-sm" id="navbarProfileImg"/>
-                            </a>
-                            <ul class="dropdown-menu dropdown-menu-end">
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="navbarAccountToggle">
                                 <li><a class="dropdown-item text-mobile-md" href="<?= base_url('logout') ?>"><i class="bi bi-box-arrow-right"></i> Logout</a></li>
                             </ul>
                         </li>
@@ -167,19 +166,19 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
                                     <span>Peminjaman Manual</span>
                                     <i class="bi bi-chevron-left"></i>
                                 </a>
-                            </li>
                             <div class="collapse" id="submenuManual">
                                 <ul class="list-group list-group-flush">
                                     <li class="list-group-item text-bg-dark border-0 text-mobile-md">
                                         <a href="<?= base_url('peminjaman-kelas') ?>"
-                                        style="text-decoration: none; color: inherit;">&nbsp;&nbsp;&nbsp;&nbsp;Kelas</a>
+                                        style="text-decoration: none; color: inherit;">Kelas</a>
                                     </li>
                                     <li class="list-group-item text-bg-dark border-0 text-mobile-md">
                                         <a href="<?= base_url('peminjaman-perpustakaan') ?>"
-                                        style="text-decoration: none; color: inherit;">&nbsp;&nbsp;&nbsp;&nbsp;Perpustakaan</a>
+                                        style="text-decoration: none; color: inherit;">Perpustakaan</a>
                                     </li>
                                 </ul>
                             </div>
+                            </li>
                             <?php if (session('role') !== 'guru'): ?>
                             <li class="list-group-item text-bg-dark border-0 text-mobile-md">
                                 <a href="<?= base_url('automate') ?>" style="text-decoration: none; color: inherit;">Peminjaman Otomatis</a>
@@ -260,14 +259,16 @@ $websiteConfig = WebsiteConfigHelper::getConfig();
         
         var chevronIcon = listItem.querySelector('.bi-chevron-left');
 
-        collapse.addEventListener('show.bs.collapse', function () {
+        collapse.addEventListener('show.bs.collapse', function (event) {
+            if (event.target !== collapse) return;
             listItem.classList.add('text-bg-dark', 'border-start', 'border-5', 'border-success');
             if (chevronIcon) {
                 chevronIcon.classList.remove('bi-chevron-left');
                 chevronIcon.classList.add('bi-chevron-down');
             }
         });
-        collapse.addEventListener('hide.bs.collapse', function () {
+        collapse.addEventListener('hide.bs.collapse', function (event) {
+            if (event.target !== collapse) return;
             listItem.classList.remove('text-bg-dark', 'border-start', 'border-5', 'border-success');
             if (chevronIcon) {
                 chevronIcon.classList.remove('bi-chevron-down');
