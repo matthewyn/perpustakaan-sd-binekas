@@ -19,7 +19,12 @@ class CacheHeaders implements FilterInterface
         $path = $request->getPath();
         $contentType = $response->getHeaderLine('Content-Type');
 
-        if (preg_match('/\.woff2$/i', $path)) {
+        if (preg_match('#(^|/)health/release$#', $path)) {
+            $response->setHeader('Cache-Control', 'no-store, max-age=0');
+            $response->setHeader('Pragma', 'no-cache');
+            $response->setHeader('Expires', '0');
+        }
+        elseif (preg_match('/\.woff2$/i', $path)) {
             $response->setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             $response->setHeader('Expires', gmdate('D, d M Y H:i:s \G\M\T', time() + 31536000));
             $response->setHeader('X-Content-Type-Options', 'nosniff');

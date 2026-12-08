@@ -6,7 +6,9 @@ if (!is_array($selectedGenres ?? null)) {
 }
 ?>
 <?= $this->extend("layout") ?>
+<?= $this->section("homepageBodyClass") ?>library-home-page<?= $this->endSection() ?>
 <?= $this->section("content") ?>
+<div class="library-home">
 <div class="d-flex justify-content-center align-items-center my-5 my-lg-4">
   <img src="<?= base_url(
       $websiteConfig->homepageLogo
@@ -16,16 +18,16 @@ if (!is_array($selectedGenres ?? null)) {
   ) ?></h1>
 </div>
 
-<div class="card relative" style="border-style: dashed;">
+<div class="card relative catalog-card" style="border-style: dashed;">
   <img src="<?= base_url(
       $websiteConfig->homepageDecorativeImage
   ) ?>" alt="Children" class="position-absolute end-0 z-n1 img-mobile-xl top-mobile-xl" id="childrenImage" fetchpriority="high"/>
   <div class="card-body">
     <div class="row">
       <div class="col-lg-9">
-        <div class="row mb-4 mb-lg-3">
-          <nav aria-label="Book pagination" class="col-4">
-            <ul class="pagination pagination-mobile mb-2" id="bookPagination" style="flex-wrap: wrap;">
+        <div class="row mb-4 mb-lg-3 catalog-toolbar">
+          <nav aria-label="Book pagination" class="col-12 col-md-4">
+            <ul class="pagination pagination-mobile mb-2" id="bookPagination">
             </ul>
             <?php if (session("role") === "admin"): ?>
               <div class="col-auto">
@@ -35,9 +37,9 @@ if (!is_array($selectedGenres ?? null)) {
               </div>
             <?php endif; ?>
           </nav>
-          <div class="col">
-            <form id="searchForm" class="d-flex mb-2" role="search">
-              <input class="form-control me-2 mobile-search" type="search" name="search" placeholder="Ketik Kata Kunci" aria-label="Search" value="<?= esc(
+          <div class="col-12 col-md-8">
+            <form id="searchForm" class="d-flex mb-2 search-form" role="search">
+              <input class="form-control me-2 mobile-search flex-grow-1" type="search" name="search" placeholder="Ketik Kata Kunci" aria-label="Search" value="<?= esc(
                   $search
               ) ?>"/>
               <?php foreach ($selectedGenres as $selected): ?>
@@ -45,13 +47,13 @@ if (!is_array($selectedGenres ?? null)) {
                     $selected
                 ) ?>">
               <?php endforeach; ?>
-              <button class="btn btn-outline-success btn-mobile-md" type="submit" id="btnSearch"><i class="bi bi-search"></i></button>
+              <button class="btn btn-outline-success btn-mobile-md" type="submit" id="btnSearch" aria-label="Cari buku"><i class="bi bi-search"></i></button>
             </form>
-            <form method="get" id="selectpickerForm" style="width: 50%; margin-left: auto;">
+            <form method="get" id="selectpickerForm" class="genre-form">
               <?php if ($search): ?>
                 <input type="hidden" name="search" value="<?= esc($search) ?>">
               <?php endif; ?>
-              <select id="genreSelectpicker" class="selectpicker form-control" name="genres[]" multiple data-live-search="true" data-actions-box="true">
+              <select id="genreSelectpicker" class="selectpicker form-control" name="genres[]" aria-label="Filter genre buku" multiple data-live-search="true" data-actions-box="true">
                 <?php foreach ($genres as $genre): ?>
                   <option value="<?= esc($genre) ?>" <?= in_array(
     $genre,
@@ -74,8 +76,8 @@ if (!is_array($selectedGenres ?? null)) {
         ) ?></h2>
         <div class="row">
           <?php foreach ($latestBooks as $latestIndex => $book): ?>
-          <div class="col-6 col-lg-12">
-            <div class="card border-light mb-3 shadow-sm" class="latest-book-card">
+          <div class="col-12 col-sm-6 col-md-4 col-lg-12">
+            <div class="card border-light mb-3 shadow-sm latest-book-card">
               <img src="<?= !empty($book["image"])
                   ? esc($book["image"])
                   : "https://placehold.co/600x400?text=No+Image" ?>" 
@@ -106,7 +108,7 @@ if (!is_array($selectedGenres ?? null)) {
 </div>
 
 <div class="modal fade" id="exampleModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header">
         <h1 class="modal-title text-mobile-xl" id="exampleModalLabel">Tambah buku</h1>
@@ -179,7 +181,7 @@ if (!is_array($selectedGenres ?? null)) {
             </div>
           </div>
 
-          <div class="row mb-3">
+          <div class="row mb-3 homepage-image-fields">
             <div class="col">
               <label for="gambarLink" class="form-label required text-mobile-sm">Image</label>
               <ul class="nav nav-tabs nav-tabs-mobile mb-2" id="imageInputTabs" role="tablist">
@@ -261,7 +263,7 @@ if (!is_array($selectedGenres ?? null)) {
 </div>
 
 <div class="modal fade" id="rfidModal" tabindex="-1" aria-labelledby="rfidModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header bg-primary text-white">
         <h5 class="modal-title text-mobile-xl" id="rfidModalLabel">
@@ -331,6 +333,7 @@ if (!is_array($selectedGenres ?? null)) {
       </div>
     </div>
   </div>
+</div>
 </div>
 
 <script>
@@ -943,10 +946,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const mainModal = bootstrap.Modal.getInstance(modal);
     awaitingRfid = true;
-    if (mainModal) {
+    if (mainModal && modal.classList.contains('show')) {
+      modal.addEventListener('hidden.bs.modal', () => rfidModal.show(), { once: true });
       mainModal.hide();
+    } else {
+      rfidModal.show();
     }
-    rfidModal.show();
   }
 
   function clearForm() {
@@ -1070,7 +1075,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return `
       <div class="col-lg-6 mb-4">
         <div class="row g-3">
-          <div class="col-4">
+          <div class="col-4 book-cover">
             <div class="card shadow-sm h-100">
               <div class="card-body p-2">
                 <img
@@ -1082,12 +1087,12 @@ document.addEventListener("DOMContentLoaded", () => {
               </div>
             </div>
           </div>
-          <div class="col-8">
-            <h2 class="text-uppercase text-primary mt-2 mb-2 h-mobile-md">${escHtml(book.title)}</h2>
-            <p class="mb-1 text-muted text-mobile-lg"><i class="bi bi-person"></i> ${escHtml(book.author)}</p>
-            <p class="mb-1"><span class="badge bg-secondary badge-mobile-md">${escHtml(book.genre)}</span></p>
-            <p class="mb-2 text-muted text-mobile-lg"><i class="bi bi-calendar"></i> ${escHtml(book.year)}</p>
-            <div class="d-grid gap-1 d-md-flex justify-content-md-start">
+          <div class="col-8 book-info">
+            <h2 class="text-uppercase text-primary mt-2 mb-2 h-mobile-md book-title">${escHtml(book.title)}</h2>
+            <p class="mb-1 text-muted text-mobile-lg book-meta"><i class="bi bi-person"></i> ${escHtml(book.author)}</p>
+            <p class="mb-1"><span class="badge bg-secondary badge-mobile-md book-badge">${escHtml(book.genre)}</span></p>
+            <p class="mb-2 text-muted text-mobile-lg book-meta"><i class="bi bi-calendar"></i> ${escHtml(book.year)}</p>
+            <div class="d-grid gap-1 d-md-flex justify-content-md-start book-actions">
               <a href="${detailUrl}" class="btn btn-secondary btn-mobile-md">
                 <i class="bi bi-eye"></i> Detail
               </a>

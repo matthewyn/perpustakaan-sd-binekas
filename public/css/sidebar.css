@@ -1,0 +1,113 @@
+/* Shared sidebar only; IDs outrank page-specific mobile utility overrides. */
+#offcanvasWithBothOptions {
+  width: min(var(--bs-offcanvas-width), 100vw);
+  max-width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-width: 0;
+}
+
+#offcanvasWithBothOptions .offcanvas-header {
+  flex: 0 0 auto;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+#offcanvasWithBothOptions .offcanvas-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 1.25rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  max-height: 40dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+#offcanvasWithBothOptions .offcanvas-header .btn-close {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 1rem;
+}
+
+#offcanvasWithBothOptions .offcanvas-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+#offcanvasWithBothOptions .list-group,
+#offcanvasWithBothOptions .collapse,
+#offcanvasWithBothOptions .collapsing,
+#offcanvasWithBothOptions .list-group-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#offcanvasWithBothOptions .list-group-item {
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+#offcanvasWithBothOptions .list-group-item > a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#offcanvasWithBothOptions .list-group-item > a > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#offcanvasWithBothOptions .list-group-item > a > .bi {
+  flex: 0 0 auto;
+}
+
+#offcanvasWithBothOptions #formExample > .list-group > .list-group-item > a {
+  padding-inline-start: 2rem;
+}
+
+#offcanvasWithBothOptions #submenuManual .list-group-item > a {
+  padding-inline-start: 3rem;
+}
+
+#offcanvasWithBothOptions [data-bs-toggle="collapse"][aria-expanded="true"] > .bi-chevron-left {
+  transform: rotate(-90deg);
+}
+
+#offcanvasWithBothOptions .list-group-item > a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+#offcanvasWithBothOptions:is(.show, .showing, .hiding) ~ #realtimeStatusIndicator {
+  z-index: 1030 !important;
+}
+
+@media (max-width: 991.98px) {
+  #offcanvasWithBothOptions .offcanvas-header .btn-close {
+    box-sizing: border-box;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0.5rem;
+  }
+}
+
+@media (max-height: 480px) {
+  #offcanvasWithBothOptions .offcanvas-header {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}

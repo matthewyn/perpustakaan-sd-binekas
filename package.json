@@ -11,6 +11,8 @@
     "test:e2e": "playwright test",
     "test:smoke": "playwright test --grep @smoke",
     "test:integration": "playwright test --project=integration",
+    "test:qa:hosted": "node scripts/qa/run-hosted-tests.js",
+    "test:cd-tools": "python3 -m unittest discover -s tests/cd -p 'test_*.py' -v",
     "test:ci-tools": "node --test tests/qa/*.test.js"
   },
   "repository": {

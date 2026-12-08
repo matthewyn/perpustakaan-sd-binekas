@@ -76,6 +76,7 @@ repository restricts allowed Actions, allow:
 - `actions/checkout`
 - `actions/setup-node`
 - `actions/upload-artifact`
+- `actions/download-artifact`
 - `shivammathur/setup-php`
 
 The workflow pins these to full commit hashes. It only requests `contents: read`;
@@ -187,6 +188,19 @@ safe. No additional GitHub secrets or manual server setup are needed.
 Playwright has a 15-minute CI time budget within the 20-minute QA job to leave
 room for the expanded suite, recovery cleanup and artifact upload.
 
-Persistent QA deployment, immutable artifact promotion,
-production approval/rollback, and a disposable backend for untrusted PRs remain
-separate stages of the QAOps plan.
+The manually deployed VPS QA app can now be checked with the separate
+**QA hosted validation** workflow. See [hosted QA validation](HOSTED_QA_VALIDATION.md)
+for its exact HTTPS origin, manual trigger, reused secrets and reports. This
+workflow shares the CI backend lock and does not deploy code.
+
+After the gate, default-branch push/manual runs now build a versioned release
+with locked production dependencies and a checksum manifest. With repository
+variable `QA_CD_ENABLED=true`, the same workflow deploys that artifact to the
+QA VPS and requires the deployed revision proof plus all 71 hosted cases to pass.
+See [release packaging and QA CD setup](QA_RELEASE_CD.md) for the one-time server
+layout, dedicated SSH key, pinned host key, GitHub secrets and enablement steps.
+Deployment stays disabled until that flag is set. Release/deployment artifacts
+are retained for 30 days; existing test-stage artifacts remain at 14 days.
+
+Production promotion with approval and migration handling, and a disposable
+backend for untrusted PRs, remain separate stages of the QAOps plan.

@@ -8,7 +8,7 @@
       <?php foreach ($booksOnPage as $index => $book): ?>
       <div class="col-lg-6 mb-4">
         <div class="row g-3">
-          <div class="col-4">
+          <div class="col-4 book-cover">
             <div class="card shadow-sm h-100">
               <div class="card-body p-2">
                 <?php
@@ -27,12 +27,12 @@
               </div>
             </div>
           </div>
-          <div class="col-8">
-            <h2 class="text-uppercase text-primary mt-2 mb-2 h-mobile-md"><?= esc($book['title']) ?></h2>
-            <p class="mb-1 text-muted text-mobile-lg"><i class="bi bi-person"></i> <?= esc($book['author']) ?></p>
-            <p class="mb-1"><span class="badge bg-secondary badge-mobile-md"><?= esc($book['genre']) ?></span></p>
-            <p class="mb-2 text-muted text-mobile-lg"><i class="bi bi-calendar"></i> <?= esc($book['year']) ?></p>
-            <div class="d-grid gap-1 d-md-flex justify-content-md-start">
+          <div class="col-8 book-info">
+            <h2 class="text-uppercase text-primary mt-2 mb-2 h-mobile-md book-title"><?= esc($book['title']) ?></h2>
+            <p class="mb-1 text-muted text-mobile-lg book-meta"><i class="bi bi-person"></i> <?= esc($book['author']) ?></p>
+            <p class="mb-1"><span class="badge bg-secondary badge-mobile-md book-badge"><?= esc($book['genre']) ?></span></p>
+            <p class="mb-2 text-muted text-mobile-lg book-meta"><i class="bi bi-calendar"></i> <?= esc($book['year']) ?></p>
+            <div class="d-grid gap-1 d-md-flex justify-content-md-start book-actions">
               <a href="<?= base_url('books/detail?title=' . urlencode($book['title'])) ?>" class="btn btn-secondary btn-mobile-md">
                 <i class="bi bi-eye"></i> Detail
               </a>

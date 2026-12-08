@@ -1,0 +1,66 @@
+name: QA hosted validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Share the existing CI lock: both workflows use the same QA database.
+concurrency:
+  group: qa-shared-backend
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    name: Validate deployed QA
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: qa
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-runtime
+      - name: Verify QA guards and report helpers
+        run: npm run test:ci-tools
+      - name: Install browsers and dependencies
+        run: npx --no-install playwright install --with-deps chromium firefox webkit
+      - name: Validate deployed API and browser workflows
+        env:
+          QA_ENVIRONMENT: qa
+          QA_BASE_URL: https://perpus-qa.sekolahbinekas.sch.id
+          QA_USERNAME: ${{ vars.QA_USERNAME }}
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: build/qa-hosted/junit-raw.xml
+        run: npm run test:qa:hosted
+      - name: Recover run fixtures
+        if: always()
+        env:
+          QA_ENVIRONMENT: qa
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/cleanup-ci-fixtures.js test-results
+      - name: Publish redacted HTML and JUnit summary
+        if: always()
+        env:
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: python3 scripts/qa/publish-hosted-report.py --evidence build/qa-hosted/readiness.json
+      - name: Upload hosted QA results
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hosted-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/qa-hosted/public/
+          retention-days: 14
+          if-no-files-found: error

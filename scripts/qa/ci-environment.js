@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { QaDatabase } from '../../tests/e2e/support/qa-database.js';
+import { HOSTED_QA_ORIGIN, validateQaApplicationUrl } from '../../tests/e2e/support/qa-target.js';
 
 export function loadQaEnvFile() {
   const file = fileURLToPath(new URL('../../.env.qa', import.meta.url));
@@ -18,6 +19,14 @@ export function readCiConfiguration(env = process.env) {
     throw new Error('CI tests require an unprivileged local QA URL such as http://127.0.0.1:8081.');
   }
   return { baseURL: url.origin, port: url.port };
+}
+
+export function readHostedConfiguration(env = process.env) {
+  new QaDatabase(env);
+  if (!env.QA_USERNAME || !env.QA_PASSWORD) throw new Error('Set QA_USERNAME and QA_PASSWORD for the synthetic QA administrator.');
+  const baseURL = validateQaApplicationUrl(env.QA_BASE_URL || HOSTED_QA_ORIGIN, env);
+  if (baseURL !== HOSTED_QA_ORIGIN) throw new Error('Hosted QA validation requires the exact deployed QA origin.');
+  return { baseURL };
 }
 
 export function redactSensitiveText(text, env = process.env) {

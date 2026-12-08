@@ -6,6 +6,7 @@ use CodeIgniter\Router\RouteCollection;
  * @var RouteCollection $routes
  */
 $routes->get("/", "BookController::index");
+$routes->get('health/release', 'ReleaseController::show');
 $routes->get("books/filter", "BookController::filter");
 $routes->get("books/search-autocomplete", "BookController::searchBooks");
 $routes->get("books/detail", "BookController::detail");
