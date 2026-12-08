@@ -1,5 +1,5 @@
 // @ts-check
-import { test, expect } from '@playwright/test';
+import { test, expect } from './support/qa-test.js';
 
 test('@smoke QA administrator can log in and log out', async ({ page, baseURL }) => {
   const username = process.env.QA_USERNAME;

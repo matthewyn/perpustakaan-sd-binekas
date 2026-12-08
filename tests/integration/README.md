@@ -4,6 +4,11 @@ Run from the original repository with Node.js 22+, the local QA application on
 port 8081, and the same ignored `.env.qa` used by the browser smoke tests. See
 [`../e2e/README.md`](../e2e/README.md) and `.env.qa.example` for configuration.
 
+The exact deployed QA origin is also permitted. Use `npm run test:qa:hosted`
+to run the 65 API cases applicable to the deployed app and all six smoke cases.
+The five controlled local `@race` cases stay in the original CI workflow.
+See [hosted QA validation](../../docs/HOSTED_QA_VALIDATION.md) for commands and Actions setup.
+
 ```sh
 npm run test:integration
 npx playwright show-report
@@ -92,8 +97,10 @@ npm run test:integration -- --grep @race
 
 The older same-server contention case remains a regression check; it does not
 prove overlap by itself. The controlled interleavings exercise specific races,
-not every possible production schedule or deployment configuration. Tests require
-a local QA application hostname.
+not every possible production schedule or deployment configuration. Application
+URLs must be unprivileged local HTTP origins or exactly
+`https://perpus-qa.sekolahbinekas.sch.id`. Login redirects and browser application
+traffic cannot leave the selected QA origin.
 
 Mixed return batches currently permit partial success; both input orders are
 tested. All-or-nothing batch atomicity would require a different agreed API

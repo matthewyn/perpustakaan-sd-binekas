@@ -34,6 +34,8 @@ jobs:
           coverage: xdebug
       - name: Verify CI orchestration helpers
         run: npm run test:ci-tools
+      - name: Verify release packaging and deployment helpers
+        run: npm run test:cd-tools
       - name: Run PHPUnit
         env:
           CI_ENVIRONMENT: testing
@@ -168,3 +170,140 @@ jobs:
               sys.exit(1)
           print('All required QA stages passed.')
           PY
+
+  package-release:
+    name: Package tested release
+    needs: quality-gate
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      release_id: ${{ steps.package.outputs.release_id }}
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+      manifest_sha256: ${{ steps.package.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check current default-branch revision
+        id: fresh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/check_default_head.py
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        if: steps.fresh.outputs.current == 'true'
+        with:
+          php-version: '8.4'
+          extensions: intl, mbstring, curl, fileinfo, zip
+          coverage: none
+          tools: composer:v2
+      - name: Package application and locked production dependencies
+        id: package
+        if: steps.fresh.outputs.current == 'true'
+        run: >-
+          python3 scripts/cd/package_release.py
+          --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload versioned release and manifest
+        if: steps.fresh.outputs.current == 'true'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: release-${{ steps.package.outputs.release_id }}
+          path: build/release/
+          retention-days: 30
+          if-no-files-found: error
+
+  deploy-qa:
+    name: Deploy and validate QA release
+    needs: [quality-gate, package-release]
+    # QA_CD_ENABLED is a REPOSITORY variable, available before the qa environment loads.
+    if: vars.QA_CD_ENABLED == 'true' && needs.package-release.outputs.release_id != ''
+    environment: qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Recheck current default-branch revision before deployment
+        id: fresh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/check_default_head.py
+      - name: Download the exact tested release
+        if: steps.fresh.outputs.current == 'true'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-${{ needs.package-release.outputs.release_id }}
+          path: build/release-download/
+      - uses: ./.github/actions/setup-test-runtime
+        if: steps.fresh.outputs.current == 'true'
+      - name: Install validation browsers
+        if: steps.fresh.outputs.current == 'true'
+        run: npx --no-install playwright install --with-deps chromium firefox webkit
+      - name: Upload and activate the QA release over restricted SSH
+        id: deploy
+        if: steps.fresh.outputs.current == 'true'
+        env:
+          QA_SSH_PRIVATE_KEY: ${{ secrets.QA_SSH_PRIVATE_KEY }}
+          QA_SSH_KNOWN_HOSTS: ${{ secrets.QA_SSH_KNOWN_HOSTS }}
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_RELEASE_ARCHIVE_SHA256: ${{ needs.package-release.outputs.archive_sha256 }}
+          QA_RELEASE_MANIFEST_SHA256: ${{ needs.package-release.outputs.manifest_sha256 }}
+        run: python3 scripts/cd/ssh_qa.py deploy
+      - name: Verify the deployed release and run hosted QA tests
+        if: steps.deploy.outcome == 'success'
+        env:
+          QA_ENVIRONMENT: qa
+          QA_BASE_URL: https://perpus-qa.sekolahbinekas.sch.id
+          QA_USERNAME: ${{ vars.QA_USERNAME }}
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+          QA_EXPECTED_COMMIT: ${{ github.sha }}
+          QA_EXPECTED_RELEASE_ID: ${{ needs.package-release.outputs.release_id }}
+          QA_EXPECTED_ARCHIVE_SHA256: ${{ needs.package-release.outputs.archive_sha256 }}
+          QA_EXPECTED_PHP: '8.4'
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: build/qa-hosted/junit-raw.xml
+        run: npm run test:qa:hosted
+      - name: Recover deployment validation fixtures
+        if: always() && steps.deploy.outcome != 'skipped' && steps.fresh.outputs.current == 'true'
+        env:
+          QA_ENVIRONMENT: qa
+          QA_SUPABASE_PROJECT_REF: ${{ vars.QA_SUPABASE_PROJECT_REF }}
+          QA_SUPABASE_URL: ${{ vars.QA_SUPABASE_URL }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/qa/cleanup-ci-fixtures.js test-results
+      - name: Publish deployment validation evidence
+        if: always() && steps.deploy.outcome != 'skipped' && steps.fresh.outputs.current == 'true'
+        env:
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.QA_SUPABASE_SERVICE_ROLE_KEY }}
+        run: python3 scripts/qa/publish-hosted-report.py --evidence build/qa-hosted/readiness.json --require-release-proof
+      - name: Mark the QA release validated
+        if: success() && steps.deploy.outcome == 'success'
+        env:
+          QA_SSH_PRIVATE_KEY: ${{ secrets.QA_SSH_PRIVATE_KEY }}
+          QA_SSH_KNOWN_HOSTS: ${{ secrets.QA_SSH_KNOWN_HOSTS }}
+          QA_RELEASE_ID: ${{ needs.package-release.outputs.release_id }}
+        run: python3 scripts/cd/ssh_qa.py finalize --release-id "$QA_RELEASE_ID"
+      - name: Restore previous QA release after failure
+        if: always() && (failure() || cancelled()) && steps.deploy.outcome != 'skipped' && steps.fresh.outputs.current == 'true'
+        env:
+          QA_SSH_PRIVATE_KEY: ${{ secrets.QA_SSH_PRIVATE_KEY }}
+          QA_SSH_KNOWN_HOSTS: ${{ secrets.QA_SSH_KNOWN_HOSTS }}
+          QA_RELEASE_ID: ${{ needs.package-release.outputs.release_id }}
+        run: python3 scripts/cd/ssh_qa.py rollback --release-id "$QA_RELEASE_ID"
+      - name: Upload QA deployment evidence
+        if: always() && steps.deploy.outcome != 'skipped' && steps.fresh.outputs.current == 'true'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: qa-deployment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/qa-deployment/
+            build/qa-hosted/public/
+          retention-days: 30
+          if-no-files-found: warn

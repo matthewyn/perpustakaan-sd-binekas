@@ -69,6 +69,14 @@ The browser smoke suite stays at two cases per browser: authentication/logout
 and the complete borrowing/returning workflow. API permutations belong in this
 integration suite; they do not require repeating each case in three browsers.
 
+## Hosted QA validation
+
+`npm run test:qa:hosted` runs 65 API cases and six browser smoke cases against
+`https://perpus-qa.sekolahbinekas.sch.id`. The five controlled `@race` cases
+remain local CI tests; hosted checks do not claim that race coverage. See
+[hosted QA validation](../../docs/HOSTED_QA_VALIDATION.md) for the exact origin
+guard, workflow, reports and deployed-revision limitation.
+
 ## Current verification after fixes (2026-12-04)
 
 The fixed source passed **all 70 integration cases** in 3.7 minutes with no

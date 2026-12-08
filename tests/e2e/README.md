@@ -3,6 +3,10 @@
 Use Node.js 22 or later. Run these commands from the original repository, with the
 separate QA application already running at `http://127.0.0.1:8081`.
 
+The deployed QA app at `https://perpus-qa.sekolahbinekas.sch.id` is also allowlisted.
+Run `npm run test:qa:hosted` for 65 hosted API cases and six smoke cases, or follow
+the [hosted QA workflow instructions](../../docs/HOSTED_QA_VALIDATION.md).
+
 For a new checkout, copy `.env.qa.example` to `.env.qa` and fill in the QA configuration. This file is
 ignored by Git and loaded by `playwright.config.js`. Values already exported in
 the terminal take precedence. The PHP application's `.env` is not loaded.
@@ -16,13 +20,14 @@ Required settings:
 | Variable | Value |
 | --- | --- |
 | `QA_ENVIRONMENT` | `qa`; required before fixture writes |
-| `QA_BASE_URL` | Local QA app, normally `http://127.0.0.1:8081` |
+| `QA_BASE_URL` | Local QA app or exactly `https://perpus-qa.sekolahbinekas.sch.id` |
 | `QA_USERNAME`, `QA_PASSWORD` | Synthetic QA administrator credentials |
 | `QA_SUPABASE_PROJECT_REF` | Explicit allowlisted QA project reference |
 | `QA_SUPABASE_URL` | Matching `https://<QA project reference>.supabase.co` |
 | `QA_SUPABASE_SERVICE_ROLE_KEY` | Server-side QA service-role key |
 
-For login-only tests, just the administrator credentials and QA app URL are needed.
+Login-only tests also require `QA_ENVIRONMENT=qa`, administrator credentials and
+an approved QA app URL.
 You can supply or override the credentials through the terminal instead:
 
 ```sh

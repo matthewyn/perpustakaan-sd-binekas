@@ -1,12 +1,11 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect } from './qa-test.js';
 import { writeFile } from 'node:fs/promises';
 import { fixtureIdentity, QaDatabase } from './qa-database.js';
+import { validateQaApplicationUrl } from './qa-target.js';
 
 export const test = base.extend({
   loanFixture: async ({ page, baseURL }, use, testInfo) => {
-    if (!baseURL || !['127.0.0.1', 'localhost'].includes(new URL(baseURL).hostname)) {
-      throw new Error('Borrow/return smoke currently requires a local QA application URL.');
-    }
+    validateQaApplicationUrl(baseURL);
     const username = process.env.QA_USERNAME;
     const password = process.env.QA_PASSWORD;
     if (!username || !password) throw new Error('Set QA_USERNAME and QA_PASSWORD.');

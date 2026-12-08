@@ -1,9 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { validateQaApplicationUrl, HOSTED_QA_ORIGIN } from "./tests/e2e/support/qa-target.js";
 
 const qaEnvFile = fileURLToPath(new URL("./.env.qa", import.meta.url));
 if (existsSync(qaEnvFile)) process.loadEnvFile(qaEnvFile);
+const qaBaseURL = validateQaApplicationUrl(process.env.QA_BASE_URL || "http://127.0.0.1:8081");
 
 export default defineConfig({
   testDir: "./tests",
@@ -20,9 +22,10 @@ export default defineConfig({
   ],
 
   use: {
-    baseURL: process.env.QA_BASE_URL || "http://127.0.0.1:8081",
-    trace: "retain-on-failure",
+    baseURL: qaBaseURL,
+    trace: qaBaseURL === HOSTED_QA_ORIGIN ? "off" : "retain-on-failure",
     screenshot: "only-on-failure",
+    serviceWorkers: "block",
   },
 
   projects: [
