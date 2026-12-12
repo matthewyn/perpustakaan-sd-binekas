@@ -248,6 +248,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/cd/check_default_head.py
+      - name: Check restricted QA SSH connection before installing validation tools
+        if: steps.fresh.outputs.current == 'true'
+        env:
+          QA_SSH_PRIVATE_KEY: ${{ secrets.QA_SSH_PRIVATE_KEY }}
+          QA_SSH_KNOWN_HOSTS: ${{ secrets.QA_SSH_KNOWN_HOSTS }}
+        run: python3 scripts/cd/ssh_qa.py diagnose
       - name: Download the exact tested release
         if: steps.fresh.outputs.current == 'true'
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
