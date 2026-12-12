@@ -1,0 +1,209 @@
+name: Production CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Promote a QA-validated package or roll back the current candidate
+        type: choice
+        options: [promote, rollback]
+        default: promote
+        required: true
+      qa_run_id:
+        description: Successful QA CI run ID (promotion only)
+        type: string
+      qa_run_attempt:
+        description: Full successful QA run attempt (promotion only)
+        type: string
+        default: '1'
+      migration_mode:
+        description: Verify existing schema, or apply only explicitly approved compatible migrations
+        type: choice
+        options: [verify, apply]
+        default: verify
+      candidate_release_id:
+        description: Currently deployed full release ID to undo (rollback only)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: perpus-production-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PROD_ACTION: ${{ inputs.action }}
+  PROD_QA_RUN_ID: ${{ inputs.qa_run_id }}
+  PROD_QA_RUN_ATTEMPT: ${{ inputs.qa_run_attempt }}
+  PROD_MIGRATION_MODE: ${{ inputs.migration_mode }}
+  PROD_CANDIDATE_RELEASE_ID: ${{ inputs.candidate_release_id }}
+
+jobs:
+  prepare:
+    name: Verify production release request
+    if: vars.PRODUCTION_CD_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_id: ${{ steps.inspect.outputs.releaseId }}
+      release_artifact: ${{ steps.inspect.outputs.releaseArtifact }}
+      qa_artifact: ${{ steps.inspect.outputs.qaArtifact }}
+      archive_sha256: ${{ steps.verify.outputs.archiveSha256 }}
+      manifest_sha256: ${{ steps.verify.outputs.manifestSha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require trusted QA provenance and configured production reviewers
+        id: inspect
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/production_release.py inspect
+      - name: Download selected release from its QA CI run
+        if: inputs.action == 'promote'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.qa_run_id }}
+          name: ${{ steps.inspect.outputs.releaseArtifact }}
+          path: build/production/release/
+      - name: Download the matching QA deployment proof
+        if: inputs.action == 'promote'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.qa_run_id }}
+          name: ${{ steps.inspect.outputs.qaArtifact }}
+          path: build/production/qa-evidence/
+      - name: Bind artifact checksums to QA activation, 71 cases and cleanup
+        id: verify
+        if: inputs.action == 'promote'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/production_release.py verify
+      - name: Retain the reviewable request
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: production-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/production/request.json
+            build/production/verified-release.json
+          retention-days: 30
+          if-no-files-found: error
+
+  promote:
+    name: Approve and promote production
+    needs: prepare
+    if: inputs.action == 'promote'
+    environment:
+      name: production
+      url: https://perpus.sekolahbinekas.sch.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require recorded human approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/production_release.py approval
+      - name: Recheck the selected QA run after approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/production_release.py inspect
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.qa_run_id }}
+          name: ${{ needs.prepare.outputs.release_artifact }}
+          path: build/production/release/
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.qa_run_id }}
+          name: ${{ needs.prepare.outputs.qa_artifact }}
+          path: build/production/qa-evidence/
+      - name: Require the exact package reviewed before approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREPARED_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          PREPARED_ARCHIVE_SHA256: ${{ needs.prepare.outputs.archive_sha256 }}
+          PREPARED_MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+        run: python3 scripts/cd/production_release.py verify
+      - name: Back up production DB, verify/apply compatible SQL, and activate
+        id: deploy
+        env:
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          PROD_SUPABASE_PROJECT_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+        run: python3 scripts/cd/ssh_production.py deploy
+      - name: Verify production identity and read-only HTTP checks
+        env:
+          PROD_SUPABASE_PROJECT_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+        run: python3 scripts/cd/production_checks.py
+      - name: Mark the verified production release validated
+        env:
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          PROD_SUPABASE_PROJECT_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: python3 scripts/cd/ssh_production.py finalize --release-id "$RELEASE_ID"
+      - name: Restore the predecessor after failed or cancelled activation/validation
+        if: always() && (failure() || cancelled())
+        env:
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          PROD_SUPABASE_PROJECT_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          if test -f build/production/public/intent.json; then
+            python3 scripts/cd/ssh_production.py rollback --release-id "$RELEASE_ID" --automatic
+          fi
+      - name: Retain public production evidence (no database dumps or raw app data)
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: production-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/production/public/
+          retention-days: 30
+          if-no-files-found: warn
+
+  rollback:
+    name: Approve production rollback
+    needs: prepare
+    if: inputs.action == 'rollback'
+    environment:
+      name: production
+      url: https://perpus.sekolahbinekas.sch.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require recorded human approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/cd/production_release.py approval
+      - name: Restore the recorded predecessor and run read-only checks
+        env:
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          PROD_SUPABASE_PROJECT_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: python3 scripts/cd/ssh_production.py rollback --release-id "$RELEASE_ID" --strict
+      - name: Retain rollback evidence
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: production-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/production/public/
+          retention-days: 30
+          if-no-files-found: warn

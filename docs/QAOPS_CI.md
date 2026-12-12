@@ -202,5 +202,7 @@ layout, dedicated SSH key, pinned host key, GitHub secrets and enablement steps.
 Deployment stays disabled until that flag is set. Release/deployment artifacts
 are retained for 30 days; existing test-stage artifacts remain at 14 days.
 
-Production promotion with approval and migration handling, and a disposable
-backend for untrusted PRs, remain separate stages of the QAOps plan.
+Production promotion with approval, controlled migrations, private backups and
+read-only checks is implemented separately in [Production CD](PRODUCTION_CD.md).
+Complete its server/GitHub setup before enabling production delivery. A disposable
+backend for untrusted PRs remains a separate stage of the broader QAOps plan.

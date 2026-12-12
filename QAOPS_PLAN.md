@@ -1,6 +1,14 @@
 # Development, QA, and production testing plan
 
-Status: proposed plan only. No infrastructure, application changes, tests, or workflows have been implemented or executed for this plan.
+Status update (2026-12-11): CI, release packaging and automatic hosted QA deployment
+are implemented; the user reports completing the QA release setup through step 9
+with all checks passing. Production promotion, approval checks, private database
+snapshots, controlled migrations, read-only checks and rollback are now implemented
+and locally verified. Production VPS/GitHub setup and its first
+approved deployment remain manual follow-up. See [the production runbook](docs/PRODUCTION_CD.md).
+
+The original assessment and proposed phases below are retained as planning
+history; statements about missing tooling describe the initial repository state.
 
 ## 1. Repository findings
 

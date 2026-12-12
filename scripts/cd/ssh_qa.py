@@ -27,10 +27,11 @@ def validate_known_hosts(value):
 
 
 class Transport:
-    def __init__(self, directory, private_key, known_hosts):
+    def __init__(self, directory, private_key, known_hosts, timeout=300, label='QA'):
         validate_known_hosts(known_hosts)
+        self.timeout, self.label = timeout, label
         if 'PRIVATE KEY-----' not in private_key:
-            raise ValueError('Set QA_SSH_PRIVATE_KEY to the dedicated private key')
+            raise ValueError(f'Set the {label} SSH private key to the dedicated private key')
         self.key, self.hosts = Path(directory) / 'key', Path(directory) / 'known_hosts'
         self.key.write_text(private_key.rstrip() + '\n')
         self.hosts.write_text(known_hosts.rstrip() + '\n')
@@ -38,22 +39,23 @@ class Transport:
         self.hosts.chmod(0o600)
 
     def call(self, arguments, source=None):
-        command = ['ssh', '-T', '-p', PORT, '-i', str(self.key),
+        command = ['ssh', '-F', '/dev/null', '-T', '-p', PORT, '-i', str(self.key),
                    '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+                   '-o', 'IdentityAgent=none',
                    '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={self.hosts}',
                    '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'PasswordAuthentication=no',
                    '-o', 'KbdInteractiveAuthentication=no', '-o', 'ConnectTimeout=15',
                    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
                    f'{USER}@{HOST}', *arguments]
         with open(source, 'rb') if source else open(os.devnull, 'rb') as stream:
-            result = subprocess.run(command, stdin=stream, capture_output=True, timeout=300)
+            result = subprocess.run(command, stdin=stream, capture_output=True, timeout=self.timeout)
         if result.returncode:
             # Never print a private key, server environment or arbitrary remote stdout.
-            raise RuntimeError(f'QA SSH {arguments[0]} failed (exit {result.returncode}); check host pin, forced command, permissions and VPS service logs')
+            raise RuntimeError(f'{self.label} SSH {arguments[0]} failed (exit {result.returncode}); check host pin, forced command, permissions and VPS service logs')
         try:
             return json.loads(result.stdout)
         except ValueError:
-            raise RuntimeError('QA SSH helper did not return the expected JSON result')
+            raise RuntimeError(f'{self.label} SSH helper did not return the expected JSON result')
 
 
 def main():

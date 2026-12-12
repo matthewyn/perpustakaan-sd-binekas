@@ -55,11 +55,12 @@ triggers include `master` and `main`; update the trigger if the default branch i
 renamed to something else. A run that became stale skips packaging/deployment.
 The existing backend concurrency lock covers deployment and hosted validation.
 
-This implements QA delivery. Production promotion, its approval gate and database
-migration orchestration remain future work. SQL files are packaged for review;
-the pipeline does **not** execute them. Required QA migrations must already be
-applied, as with the existing CI suite. Application rollback does not undo SQL or
-shared data changes.
+This workflow implements QA delivery. The separate
+[production CD workflow](PRODUCTION_CD.md) now implements approval-gated promotion,
+server-private snapshots, reviewed migration handling, read-only checks and
+production rollback. It stays disabled until its production setup is completed.
+The QA workflow still does **not** apply SQL; required QA migrations must already
+exist. Application rollback does not undo SQL or shared data changes.
 
 ## 1. Merge the reviewed implementation with deployment disabled
 
