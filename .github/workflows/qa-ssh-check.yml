@@ -1,0 +1,24 @@
+name: QA SSH check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check QA SSH identity and restricted status
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate key parsing, show public fingerprints and query status
+        env:
+          QA_SSH_PRIVATE_KEY: ${{ secrets.QA_SSH_PRIVATE_KEY }}
+          QA_SSH_KNOWN_HOSTS: ${{ secrets.QA_SSH_KNOWN_HOSTS }}
+        run: python3 scripts/cd/ssh_qa.py diagnose

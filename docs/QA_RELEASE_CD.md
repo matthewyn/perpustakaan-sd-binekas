@@ -344,12 +344,78 @@ On your Mac, with that host already verified in your SSH known-hosts file, test
 the restricted key:
 
 ```sh
-ssh -T -p 22 -i ~/.ssh/perpus_qa_actions -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes perpus@148.135.137.184 status
+ssh -F /dev/null -T -p 22 -i ~/.ssh/perpus_qa_actions -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes perpus@148.135.137.184 status
 ```
 
 Expect JSON containing the bootstrap release ID. If you get a shell error or
 login banner instead, check that the dedicated key selected the forced-command
 entry and that the root-owned helper can be read. Do not enable CD yet.
+
+### Diagnose an SSH upload failure or exit 255
+
+Exit 255 does not identify a specific cause. The upload wrapper previously hid
+the underlying SSH diagnostic. It now emits a fixed diagnostic code and remedy
+without echoing raw SSH/server output, key bytes, environment values or records.
+The first manifest-upload failure occurs before this attempt can activate a release;
+there may be a staged manifest, but the `deploy` command has not been reached.
+
+After merging this update into the default branch, run **Actions → QA SSH check →
+Run workflow**, selecting `master` (or the actual default branch). This separate
+read-only workflow uses the same `qa` environment secrets as deployment. It checks
+that the private key parses without a passphrase, prints only public SHA-256
+fingerprints, and invokes the existing restricted helper's `status`. It does not
+upload a release, restart a service, invoke Supabase, or run mutation tests.
+No VPS helper update is required for this diagnostic workflow.
+
+The normal QA deployment job also runs this preflight before installing its
+validation runtime/browsers, so SSH problems fail sooner. Windows CRLF key/host
+file line endings are normalized to LF. Other malformed key material still fails.
+
+| Diagnostic | Next action |
+| --- | --- |
+| `private_key_invalid` / fingerprint check failed | Recopy the complete multiline private key and complete verified host-key line into their respective secrets; client and server keys are different. |
+| `private_key_encrypted` | Use the dedicated unencrypted Actions key. An interactive passphrase/agent is intentionally unavailable in CI. |
+| `authentication_failed` | Compare the deployment public fingerprint with the authorized key for `perpus`; verify the GitHub `qa` environment contains the matching private key. |
+| `host_key_untrusted` / `host_key_changed` | Compare the pinned host fingerprint with the VPS's actual host public key through a trusted connection. Update the secret only after verification. |
+| `connection_timeout` / `network_unreachable` | Inspect VPS/provider routing and firewall access to port 22 from the runner. A working Mac connection does not prove runner access. |
+| `connection_refused` | Inspect `sudo systemctl status ssh --no-pager` and the port-22 listener. |
+| `connection_closed` | Inspect SSH logs, connection limits, firewall and any Fail2ban block. This code alone does not prove a ban. |
+| `forced_command_missing` | Ensure the dedicated key has its forced-command prefix and no unrestricted duplicate entry. |
+| `remote_helper_missing` / `remote_layout` / `remote_permissions` | Inspect installed helper files, release layout, `.deploy.lock` and `incoming` ownership for `perpus`. |
+| `ssh_timeout` | Inspect the remote deployment state before retrying; a lost response can occur after a remote operation completed. |
+
+On your **Mac**, compare the deployment fingerprint without displaying the private key:
+
+```sh
+ssh-keygen -lf ~/.ssh/perpus_qa_actions.pub -E sha256
+```
+
+On the **VPS in a normal verified perpus administrator session**:
+
+```sh
+ssh-keygen -lf ~/.ssh/authorized_keys -E sha256
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
+sudo journalctl -u ssh --since '15 minutes ago' --no-pager
+```
+
+The first fingerprint must correspond to the deployment key; the host fingerprint
+must match the pinned host key. For authentication errors, preserve your unrelated
+administrator keys and edit only the dedicated matching entry. Keep it on one
+physical line with `restrict,command="/usr/bin/python3 /usr/local/lib/perpus-qa/qa_deploy.py"`.
+The SSH journal can distinguish rejected keys from refused/closed connections.
+Retain strict host-key verification while diagnosing.
+
+If the private-key secret needs replacing, on the **Mac** copy the original QA
+key directly, then paste it into **Settings → Environments → qa →
+QA_SSH_PRIVATE_KEY** in the main repository:
+
+```sh
+pbcopy < ~/.ssh/perpus_qa_actions
+```
+
+Use the original QA key, rather than the separate production key. Do not paste
+private keys or server environment contents into diagnostics/discussions. Share
+the fixed error code and public fingerprints when requesting further help.
 
 ## 8. Configure GitHub, then enable CD
 
