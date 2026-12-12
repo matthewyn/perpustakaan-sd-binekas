@@ -31,9 +31,9 @@ class Deployer:
             raise RuntimeError('Apache restart failed; inspect the VPS service logs')
 
     @staticmethod
-    def check_platform(release):
+    def check_platform(release, environment='qa', origin=QA_ORIGIN):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('SUPABASE_', 'OPENAI_', 'GEMINI_'))}
-        env.update(CI_ENVIRONMENT='production', APP_ENV='qa', CI_BASE_URL=QA_ORIGIN + '/')
+        env.update(CI_ENVIRONMENT='production', APP_ENV=environment, CI_BASE_URL=origin + '/')
         code = ('foreach (["intl","mbstring","curl","fileinfo","openssl"] as $extension) '
                 '{ if (!extension_loaded($extension)) exit(2); } '
                 'require "vendor/autoload.php"; echo PHP_MAJOR_VERSION,".",PHP_MINOR_VERSION;')
@@ -102,18 +102,16 @@ class Deployer:
     def journal_path(self, release_id):
         return self.root / 'incoming' / release_id / 'deployment-state.json'
 
-    def deploy(self, release_id, commit, archive_digest, manifest_digest, project_ref):
+    def stage_release(self, release_id, commit, archive_digest, manifest_digest):
         if (not RELEASE_ID.fullmatch(release_id) or not SHA.fullmatch(commit) or
                 not DIGEST.fullmatch(archive_digest) or not DIGEST.fullmatch(manifest_digest)):
             raise ValueError('Invalid deployment identity')
-        check_qa_environment(self.root / 'shared/.env', project_ref)
         folder = self.root / 'incoming' / release_id
         manifest_path, archive = folder / 'manifest.json', folder / 'release.tar.gz'
         if sha256(manifest_path) != manifest_digest or sha256(archive) != archive_digest:
             raise ValueError('Artifact checksum mismatch before activation')
         manifest = json.loads(manifest_path.read_text())
         validate_manifest(manifest, release_id, commit, archive_digest)
-        previous = self.current()
         release = self.root / 'releases' / release_id
         receipt = {'format': 1, 'commit': commit, 'releaseId': release_id,
                    'archiveSha256': archive_digest, 'manifestSha256': manifest_digest}
@@ -145,6 +143,12 @@ class Deployer:
             finally:
                 if stage.exists():
                     shutil.rmtree(stage)
+        return release, receipt
+
+    def deploy(self, release_id, commit, archive_digest, manifest_digest, project_ref):
+        check_qa_environment(self.root / 'shared/.env', project_ref)
+        previous = self.current()
+        release, receipt = self.stage_release(release_id, commit, archive_digest, manifest_digest)
         if previous == release:
             # An SSH response may have been lost after activation. Keep the original rollback target.
             if not self.journal_path(release_id).exists():

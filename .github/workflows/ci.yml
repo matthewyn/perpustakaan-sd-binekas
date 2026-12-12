@@ -36,11 +36,27 @@ jobs:
         run: npm run test:ci-tools
       - name: Verify release packaging and deployment helpers
         run: npm run test:cd-tools
+      - name: Install PostgreSQL for isolated backup, restore and migration regression
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y postgresql-16
+      - name: Rehearse database backup, restore and transactional migration locally
+        env:
+          CD_PG_BIN_DIR: /usr/lib/postgresql/16/bin
+        run: npm run test:cd:database
       - name: Run PHPUnit
         env:
           CI_ENVIRONMENT: testing
           XDEBUG_MODE: coverage
         run: php vendor/bin/phpunit
+      - name: Upload isolated database rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: cd-database-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/cd-database/rehearsal.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Upload PHP reports
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5

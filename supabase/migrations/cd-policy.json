@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "migrations": {
+    "supabase/migrations/20261204000100_atomic_library_loans.sql": {
+      "sha256": "40c2d3407e77c87814244af29d71cecd31e253172f5f65dae7a6380784122402",
+      "rollbackCompatible": true,
+      "verification": "atomic-library-loans-v1"
+    }
+  }
+}

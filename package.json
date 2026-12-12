@@ -13,6 +13,7 @@
     "test:integration": "playwright test --project=integration",
     "test:qa:hosted": "node scripts/qa/run-hosted-tests.js",
     "test:cd-tools": "python3 -m unittest discover -s tests/cd -p 'test_*.py' -v",
+    "test:cd:database": "python3 tests/cd/database_rehearsal.py",
     "test:ci-tools": "node --test tests/qa/*.test.js"
   },
   "repository": {
